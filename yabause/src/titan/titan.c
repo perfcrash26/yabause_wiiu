@@ -78,7 +78,8 @@ struct
 #ifdef USE_RGB_555
 static INLINE u32 TitanFixAlpha(u32 pixel) { return (((pixel >> 27) & 0x1F) | ((pixel >> 14) & 0x7C0) | (pixel >> 1) & 0xF8); }
 #elif USE_RGB_565
-static INLINE u32 TitanFixAlpha(u32 pixel) { return (((pixel >> 27) & 0x1F) | ((pixel >> 13) & 0x7E0) | (pixel & 0xF8)); }
+/* big-endian pixels are R<<24 | G<<16 | B<<8 | alpha: red on top, 5 bits of green, as the little-endian build */
+static INLINE u32 TitanFixAlpha(u32 pixel) { return (((pixel >> 16) & 0xF800) | ((pixel >> 13) & 0x7C0) | ((pixel >> 11) & 0x1F)); }
 #else
 static INLINE u32 TitanFixAlpha(u32 pixel) { return ((((pixel & 0x3F) << 2) + 0x03) | (pixel & 0xFFFFFF00)); }
 #endif
@@ -88,6 +89,10 @@ static INLINE u8 TitanGetRed(u32 pixel) { return (pixel >> 8) & 0xFF; }
 static INLINE u8 TitanGetGreen(u32 pixel) { return (pixel >> 16) & 0xFF; }
 static INLINE u8 TitanGetBlue(u32 pixel) { return (pixel >> 24) & 0xFF; }
 static INLINE u32 TitanCreatePixel(u8 alpha, u8 red, u8 green, u8 blue) { return alpha | (red << 8) | (green << 16) | (blue << 24); }
+/* the alpha byte is the low byte here: its top bit, the colour bits and a black pixel of alpha 0x20 */
+#define TITAN_TRANS_BIT 0x00000080
+#define TITAN_COLOR_MASK 0xFFFFFF00
+#define TITAN_SHADOW_PIXEL 0x00000020
 #else
 #ifdef USE_RGB_555
 static INLINE u32 TitanFixAlpha(u32 pixel) { return (((pixel << 7) & 0x7C00) | ((pixel >> 6) & 0x3C0) | ((pixel >> 19) & 0x1F)); }
@@ -102,6 +107,9 @@ static INLINE u8 TitanGetRed(u32 pixel) { return (pixel >> 16) & 0xFF; }
 static INLINE u8 TitanGetGreen(u32 pixel) { return (pixel >> 8) & 0xFF; }
 static INLINE u8 TitanGetBlue(u32 pixel) { return pixel & 0xFF; }
 static INLINE u32 TitanCreatePixel(u8 alpha, u8 red, u8 green, u8 blue) { return (alpha << 24) | (red << 16) | (green << 8) | blue; }
+#define TITAN_TRANS_BIT 0x80000000
+#define TITAN_COLOR_MASK 0x00FFFFFF
+#define TITAN_SHADOW_PIXEL 0x20000000
 #endif
 
 
@@ -249,7 +257,7 @@ static u32 TitanBlendPixelsBottom(u32 top, u32 bottom)
 {
    u8 alpha, ralpha, tr, tg, tb, br, bg, bb;
 
-   if ((top & 0x80000000) == 0) return top;
+   if ((top & TITAN_TRANS_BIT) == 0) return top;
 
    alpha = (TitanGetAlpha(bottom) << 2) + 3;
    ralpha = 0xFF - alpha;
@@ -288,7 +296,7 @@ static INLINE int FASTCALL TitanTransAlpha(u32 pixel)
 
 static INLINE int FASTCALL TitanTransBit(u32 pixel)
 {
-   return pixel & 0x80000000;
+   return pixel & TITAN_TRANS_BIT;
 }
 
 static u32 TitanDigPixel(int pos, int y)
@@ -326,19 +334,19 @@ finished:
       pixel_stack[0].pixel = tt_context.blend(pixel_stack[0].pixel, tt_context.linescreen[pixel_stack[0].linescreen][y]);
    }
 
-   if ((pixel_stack[0].shadow_type == TITAN_MSB_SHADOW) && ((pixel_stack[0].pixel & 0xFFFFFF) == 0))
+   if ((pixel_stack[0].shadow_type == TITAN_MSB_SHADOW) && ((pixel_stack[0].pixel & TITAN_COLOR_MASK) == 0))
    {
       //transparent sprite shadow
       if (pixel_stack[1].shadow_enabled)
       {
-         pixel_stack[0].pixel = TitanBlendPixelsTop(0x20000000, pixel_stack[1].pixel);
+         pixel_stack[0].pixel = TitanBlendPixelsTop(TITAN_SHADOW_PIXEL, pixel_stack[1].pixel);
       }
       else
       {
          pixel_stack[0].pixel = pixel_stack[1].pixel;
       }
    }
-   else if (pixel_stack[0].shadow_type == TITAN_MSB_SHADOW && ((pixel_stack[0].pixel & 0xFFFFFF) != 0))
+   else if (pixel_stack[0].shadow_type == TITAN_MSB_SHADOW && ((pixel_stack[0].pixel & TITAN_COLOR_MASK) != 0))
    {
       if (tt_context.trans(pixel_stack[0].pixel))
       {
@@ -348,13 +356,13 @@ finished:
 
       //sprite self-shadowing, only if sprite window is not enabled
       if (!(Vdp2Regs->SPCTL & 0x10))
-         pixel_stack[0].pixel = TitanBlendPixelsTop(0x20000000, pixel_stack[0].pixel);
+         pixel_stack[0].pixel = TitanBlendPixelsTop(TITAN_SHADOW_PIXEL, pixel_stack[0].pixel);
    }
    else if (pixel_stack[0].shadow_type == TITAN_NORMAL_SHADOW)
    {
       if (pixel_stack[1].shadow_enabled)
       {
-         pixel_stack[0].pixel = TitanBlendPixelsTop(0x20000000, pixel_stack[1].pixel);
+         pixel_stack[0].pixel = TitanBlendPixelsTop(TITAN_SHADOW_PIXEL, pixel_stack[1].pixel);
       }
       else
       {
