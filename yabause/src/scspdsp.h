@@ -75,7 +75,7 @@ union ScspDspInstruction {
       u64 adreb : 1;
       u64 nxadr : 1;
    } part;
-   u32 all;
+   u64 all;   /* 64 bits as in the little-endian layout: u32 cut every instruction in half */
 };
 #else
 union ScspDspInstruction {
