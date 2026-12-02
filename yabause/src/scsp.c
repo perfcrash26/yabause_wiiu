@@ -951,6 +951,7 @@ void scsp_slot_write_byte(struct Scsp *s, u32 addr, u8 data)
       slot->regs.d1r = (slot->regs.d1r & 0x1c) | ((data >> 6) & 3);
       slot->regs.hold = (data >> 5) & 1;
       slot->regs.ar = data & 0x1f;
+      if (slot->regs.hold) slot->regs.ar = 0x1f; // EGHOLD (SCSP manual 4.2, as in Kronos and YabaSanshiro)
       break;
    case 10:
       slot->regs.unknown1 = (data >> 7) & 1;
@@ -1165,6 +1166,7 @@ void scsp_slot_write_word(struct Scsp *s, u32 addr, u16 data)
       slot->regs.d1r = (data >> 6) & 0x1f;
       slot->regs.hold = (data >> 5) & 1;
       slot->regs.ar = data & 0x1f;
+      if (slot->regs.hold) slot->regs.ar = 0x1f; // EGHOLD (SCSP manual 4.2, as in Kronos and YabaSanshiro)
       break;
    case 5:
       slot->regs.unknown1 = (data >> 15) & 1;
@@ -2003,6 +2005,7 @@ scsp_slot_set_b (u32 s, u32 a, u8 d)
       slot->dr = (slot->dr & 0x1C) + ((d >> 6) & 3);
       slot->eghold = d & 0x20;
       slot->ar = d & 0x1F;
+      if (slot->eghold) slot->ar = 0x1F; // EGHOLD: level held at maximum during attack (SCSP manual 4.2, as in Kronos and YabaSanshiro)
 
       if (slot->dr)
         slot->drp = &scsp_decay_rate[slot->dr << 1];
@@ -2259,6 +2262,7 @@ scsp_slot_set_w (u32 s, s32 a, u16 d)
       slot->dr = (d >> 6) & 0x1F;
       slot->eghold = d & 0x20;
       slot->ar = d & 0x1F;
+      if (slot->eghold) slot->ar = 0x1F; // EGHOLD: level held at maximum during attack (SCSP manual 4.2, as in Kronos and YabaSanshiro)
 
       if (slot->sr)
         slot->srp = &scsp_decay_rate[slot->sr << 1];
