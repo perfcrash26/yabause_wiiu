@@ -121,3 +121,20 @@ void YabThreadWake(unsigned int id)
 }
 
 //////////////////////////////////////////////////////////////////////////////
+
+//////////////////////////////////////////////////////////////////////////////
+
+#ifndef _WIN32
+#include <time.h>
+#endif
+
+unsigned int YabThreadUsec(void)
+{
+#ifdef _WIN32
+	return (unsigned int)GetTickCount() * 1000u;
+#else
+	struct timespec t;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+	return (unsigned int)(t.tv_sec * 1000000u + t.tv_nsec / 1000);
+#endif
+}

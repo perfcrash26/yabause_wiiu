@@ -78,6 +78,10 @@ void YabThreadRemoteSleep(unsigned int id);
 // YabThreadWake:  Wake up the given thread if it is asleep.
 void YabThreadWake(unsigned int id);
 
+// YabThreadUsec:  Microseconds the calling thread has run (its CPU time where the host can tell, a running
+// clock otherwise); only differences between two calls on one thread mean something.
+unsigned int YabThreadUsec(void);
+
 ///////////////////////////////////////////////////////////////////////////
 
 
