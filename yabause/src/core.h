@@ -140,6 +140,8 @@ int MemStateWriteHeader(void ** stream, const char *name, int version);
 int MemStateFinishHeader(void ** stream, int offset);
 void MemStateRead(void * ptr, size_t size, size_t nmemb, const void * stream);
 void MemStateReadOffset(void * ptr, size_t size, size_t nmemb, const void * stream, int offset);
+void MemStateWriteNarrow(const void * field, size_t fieldsize, size_t size, void ** stream);
+void MemStateReadNarrow(void * field, size_t fieldsize, size_t size, const void * stream);
 int MemStateCheckRetrieveHeader(const void * stream, const char *name, int *version, int *size);
 void MemStateSetOffset(int offset);
 int MemStateGetOffset();

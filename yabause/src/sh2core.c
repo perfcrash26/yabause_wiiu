@@ -2872,7 +2872,7 @@ int SH2SaveState(SH2_struct *context, void ** stream)
 		else
 		{
 			offset = MemStateWriteHeader(stream, "SSH2", 1);
-			MemStateWrite((void *)&yabsys.IsSSH2Running, 1, 1, stream);
+			MemStateWriteNarrow(&yabsys.IsSSH2Running, sizeof(yabsys.IsSSH2Running), 1, stream);
 		}
 	}
 
@@ -2902,9 +2902,9 @@ int SH2SaveState(SH2_struct *context, void ** stream)
    MemStateWrite((void *)context->DataArray, sizeof(u8), 0x1000, stream);
    MemStateWrite((void *)&context->delay, sizeof(u32), 1, stream);
    MemStateWrite((void *)&context->cycles, sizeof(u32), 1, stream);
-   MemStateWrite((void *)&context->isslave, sizeof(u8), 1, stream);
-   MemStateWrite((void *)&context->isIdle, sizeof(u8), 1, stream);
-   MemStateWrite((void *)&context->instruction, sizeof(u16), 1, stream);
+   MemStateWriteNarrow(&context->isslave, sizeof(context->isslave), sizeof(u8), stream);
+   MemStateWriteNarrow(&context->isIdle, sizeof(context->isIdle), sizeof(u8), stream);
+   MemStateWriteNarrow(&context->instruction, sizeof(context->instruction), sizeof(u16), stream);
 
    return MemStateFinishHeader(stream, offset);
 }
@@ -2916,7 +2916,7 @@ int SH2LoadState(SH2_struct *context, const void * stream, UNUSED int version, i
    sh2regs_struct regs;
 
    if (context->isslave == 1)
-      MemStateRead((void *)&yabsys.IsSSH2Running, 1, 1, stream);
+      MemStateReadNarrow(&yabsys.IsSSH2Running, sizeof(yabsys.IsSSH2Running), 1, stream);
 
    // Read registers
    MemStateRead((void *)&regs, sizeof(sh2regs_struct), 1, stream);
@@ -2940,9 +2940,9 @@ int SH2LoadState(SH2_struct *context, const void * stream, UNUSED int version, i
    MemStateRead((void *)context->DataArray, sizeof(u8), 0x1000, stream);
    MemStateRead((void *)&context->delay, sizeof(u32), 1, stream);
    MemStateRead((void *)&context->cycles, sizeof(u32), 1, stream);
-   MemStateRead((void *)&context->isslave, sizeof(u8), 1, stream);
-   MemStateRead((void *)&context->isIdle, sizeof(u8), 1, stream);
-   MemStateRead((void *)&context->instruction, sizeof(u16), 1, stream);
+   MemStateReadNarrow(&context->isslave, sizeof(context->isslave), sizeof(u8), stream);
+   MemStateReadNarrow(&context->isIdle, sizeof(context->isIdle), sizeof(u8), stream);
+   MemStateReadNarrow(&context->instruction, sizeof(context->instruction), sizeof(u16), stream);
 
    #if defined(SH2_DYNAREC)
    if(SH2Core->id==2) {

@@ -881,14 +881,14 @@ int SmpcSaveState(void ** stream)
 
    // Write registers
    MemStateWrite((void *)SmpcRegs->IREG, sizeof(u8), 7, stream);
-   MemStateWrite((void *)&SmpcRegs->COMREG, sizeof(u8), 1, stream);
+   MemStateWriteNarrow(&SmpcRegs->COMREG, sizeof(SmpcRegs->COMREG), sizeof(u8), stream);
    MemStateWrite((void *)SmpcRegs->OREG, sizeof(u8), 32, stream);
-   MemStateWrite((void *)&SmpcRegs->SR, sizeof(u8), 1, stream);
-   MemStateWrite((void *)&SmpcRegs->SF, sizeof(u8), 1, stream);
+   MemStateWriteNarrow(&SmpcRegs->SR, sizeof(SmpcRegs->SR), sizeof(u8), stream);
+   MemStateWriteNarrow(&SmpcRegs->SF, sizeof(SmpcRegs->SF), sizeof(u8), stream);
    MemStateWrite((void *)SmpcRegs->PDR, sizeof(u8), 2, stream);
    MemStateWrite((void *)SmpcRegs->DDR, sizeof(u8), 2, stream);
-   MemStateWrite((void *)&SmpcRegs->IOSEL, sizeof(u8), 1, stream);
-   MemStateWrite((void *)&SmpcRegs->EXLE, sizeof(u8), 1, stream);
+   MemStateWriteNarrow(&SmpcRegs->IOSEL, sizeof(SmpcRegs->IOSEL), sizeof(u8), stream);
+   MemStateWriteNarrow(&SmpcRegs->EXLE, sizeof(SmpcRegs->EXLE), sizeof(u8), stream);
 
    // Write internal variables
    MemStateWrite((void *)SmpcInternalVars, sizeof(SmpcInternal), 1, stream);
@@ -906,14 +906,14 @@ int SmpcLoadState(const void * stream, int version, int size)
 
    // Read registers
    MemStateRead((void *)SmpcRegs->IREG, sizeof(u8), 7, stream);
-   MemStateRead((void *)&SmpcRegs->COMREG, sizeof(u8), 1, stream);
+   MemStateReadNarrow(&SmpcRegs->COMREG, sizeof(SmpcRegs->COMREG), sizeof(u8), stream);
    MemStateRead((void *)SmpcRegs->OREG, sizeof(u8), 32, stream);
-   MemStateRead((void *)&SmpcRegs->SR, sizeof(u8), 1, stream);
-   MemStateRead((void *)&SmpcRegs->SF, sizeof(u8), 1, stream);
+   MemStateReadNarrow(&SmpcRegs->SR, sizeof(SmpcRegs->SR), sizeof(u8), stream);
+   MemStateReadNarrow(&SmpcRegs->SF, sizeof(SmpcRegs->SF), sizeof(u8), stream);
    MemStateRead((void *)SmpcRegs->PDR, sizeof(u8), 2, stream);
    MemStateRead((void *)SmpcRegs->DDR, sizeof(u8), 2, stream);
-   MemStateRead((void *)&SmpcRegs->IOSEL, sizeof(u8), 1, stream);
-   MemStateRead((void *)&SmpcRegs->EXLE, sizeof(u8), 1, stream);
+   MemStateReadNarrow(&SmpcRegs->IOSEL, sizeof(SmpcRegs->IOSEL), sizeof(u8), stream);
+   MemStateReadNarrow(&SmpcRegs->EXLE, sizeof(SmpcRegs->EXLE), sizeof(u8), stream);
 
    // Read internal variables
    if (version == 1)

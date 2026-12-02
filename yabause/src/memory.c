@@ -1339,6 +1339,62 @@ void MemStateReadOffset(void * ptr, size_t size, size_t nmemb, const void * stre
    memcpy(ptr, (const char *)stream + offset, size*nmemb);
 }
 
+// A field kept in the state file with fewer bytes than its C type (an int flag stored as one byte): store and
+// restore the value, not the first bytes of the field, so that this works on big-endian hosts as well. On
+// little-endian hosts the file bytes are the same as before.
+void MemStateWriteNarrow(const void * field, size_t fieldsize, size_t size, void ** stream)
+{
+   u32 v;
+   u8 b;
+   u16 w;
+
+   if (fieldsize == size)
+   {
+      MemStateWrite((void *)field, size, 1, stream);
+      return;
+   }
+   v = fieldsize == 4 ? *(const u32 *)field : fieldsize == 2 ? *(const u16 *)field : *(const u8 *)field;
+   if (size == 1)
+   {
+      b = (u8)v;
+      MemStateWrite((void *)&b, 1, 1, stream);
+   }
+   else
+   {
+      w = (u16)v;
+      MemStateWrite((void *)&w, 2, 1, stream);
+   }
+}
+
+void MemStateReadNarrow(void * field, size_t fieldsize, size_t size, const void * stream)
+{
+   u32 v;
+   u8 b = 0;
+   u16 w = 0;
+
+   if (fieldsize == size)
+   {
+      MemStateRead(field, size, 1, stream);
+      return;
+   }
+   if (size == 1)
+   {
+      MemStateRead((void *)&b, 1, 1, stream);
+      v = b;
+   }
+   else
+   {
+      MemStateRead((void *)&w, 2, 1, stream);
+      v = w;
+   }
+   if (fieldsize == 4)
+      *(u32 *)field = v;
+   else if (fieldsize == 2)
+      *(u16 *)field = (u16)v;
+   else
+      *(u8 *)field = (u8)v;
+}
+
 int MemStateCheckRetrieveHeader(const void * stream, const char *name, int *version, int *size) {
    char id[4];
 
@@ -1473,7 +1529,7 @@ int YabSaveStateStream(void ** stream)
 #else
    endian = 0x01;
 #endif
-   MemStateWrite((void *)&endian, 1, 1, stream);
+   MemStateWriteNarrow(&endian, sizeof(endian), 1, stream);
 
    // Write version(fix me)
    i = 2;
@@ -1640,7 +1696,7 @@ int YabLoadStateStream(const void * stream, size_t size_stream)
    }
 
    // Read header
-   MemStateRead((void *)&endian, 1, 1, stream);
+   MemStateReadNarrow(&endian, sizeof(endian), 1, stream);
    MemStateRead((void *)&headerversion, 4, 1, stream);
    MemStateRead((void *)&size, 4, 1, stream);
    switch(headerversion)
