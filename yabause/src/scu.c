@@ -2164,6 +2164,8 @@ static void writedmadest(u8 num, u32 val, u8 add)
 //////////////////////////////////////////////////////////////////////////////
 
 
+#include "scu_idle.h"
+
 void ScuExec(u32 cycles) {
    int i;
    u32 timing = cycles / 2;
@@ -2182,6 +2184,9 @@ void ScuExec(u32 cycles) {
    if (ScuDsp->ProgControlPort.part.EX) {
       while (timing > 0) {
          u32 instruction;
+
+         if (scu_idle_skip && ScuDspSkipIdle(&timing, real_timing))
+            break;
 
          // Make sure it isn't one of our breakpoints
          for (i=0; i < ScuBP->numcodebreakpoints; i++) {
