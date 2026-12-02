@@ -57,6 +57,9 @@ void TitanTouchLayer(int layer);
 extern u32 titan_t1_stats[6][2];
 
 int TitanRenderPrepare(void);
+void TitanKeepLayers(void);
+int TitanSameAsLast(int layers_redrawn);
+int TitanCompareSets(void);
 void TitanRenderRun(pixel_t * dispbuffer);
 
 void TitanSetResolution(int width, int height);

@@ -196,6 +196,16 @@ PORT_SWITCH_DEF(vidsoft_t3_async);   // 2 = as 1, but the frame is handed over o
 PORT_SWITCH_DEF(vidsoft_scroll_fast);   // 4 = 3 plus: cell rows drawn in one go with a table of finished pixel values (Vdp2ScrollLineCN)
 u32 vidsoft_scroll4_why[8]; u32 vidsoft_scroll4_stats[2];  // pixels positions covered by cell runs / table fills (statistics only)
 u32 vidsoft_scroll_stats[2];   // scroll layer lines drawn by the fast line / by the pixel loop (statistics only)
+// Frame reuse (with t3_async=2 and layer threads): 1 = layers whose inputs did not change since the last frame
+// are not drawn again, and a frame whose compositor inputs did not change either is not composited again;
+// 2 = draw and composite anyway and compare (statistics), 0 = off.
+PORT_SWITCH_DEF(vidsoft_reuse);
+u32 vidsoft_reuse_why[8];     // why a frame was not reused: gate, vdp1/size, colour RAM, VRAM, registers, line table, cell scroll
+u32 vidsoft_reuse_stats[4];   // layer passes skipped, composites skipped, verify: layer / picture mismatches
+static int reuse_prev_valid, reuse_layers_same, reuse_verify_comp;
+static u32 vdp1_front_gen, reuse_gen;
+static int reuse_w, reuse_h, reuse_hires, reuse_tog2, reuse_tog1, reuse_sprthr, reuse_v1w, reuse_v1h, reuse_v1ps;
+static u16 reuse_tvmr;
 // T4: 1 = every enabled layer is drawn by its thread whatever the thread count setting says.
 PORT_SWITCH_DEF(vidsoft_t4_layers);
 u32 vidsoft_t3_stats[3];   // frames composited in the background, sync calls that had to wait, wait loops
@@ -2304,6 +2314,7 @@ static void VidsoftWaitForAllThreads(void)
    while (!YabFlagGet(&vidsoft_finish.draw_finished)) {}
    vidsoft_finish.pending = 0;
    vidsoft_finish.ready = NULL;
+   reuse_prev_valid = 0;
    int i;
 
    if (!vidsoft_threads_started)
@@ -4142,6 +4153,29 @@ void VIDSoftVdp2DrawEnd(void)
          }
          if (!dispbuffer2)
             dispbuffer2 = (pixel_t *)calloc(sizeof(pixel_t), 704 * 512);
+         if (vidsoft_reuse == 2)
+         {
+            if (reuse_verify_comp && dispbuffer2 &&
+                memcmp(dispbuffer, dispbuffer2, sizeof(pixel_t) * vidsoft_finish.width * vidsoft_finish.height))
+               vidsoft_reuse_stats[3]++;
+            if (reuse_layers_same)
+               vidsoft_reuse_stats[2] += TitanCompareSets();
+         }
+         reuse_verify_comp = 0;
+         if (vidsoft_reuse && reuse_layers_same && vidsoft_finish.pending && vidsoft_finish.width == vdp2width &&
+             vidsoft_finish.height == vdp2height && TitanSameAsLast(vidsoft_reuse == 2))
+         {
+            vidsoft_reuse_stats[1]++;
+            if (vidsoft_reuse == 1)
+            {
+               // the same picture again: the buffer of the last composite is handed over once more
+               if (vidsoft_frame_end_hook)
+                  vidsoft_frame_end_hook();
+               VIDSoftVdp1SwapFrameBuffer();
+               return;
+            }
+            reuse_verify_comp = 1;
+         }
       }
       else
          VIDSoftFrameSync();
@@ -4249,6 +4283,67 @@ int CanUseSpriteThread()
    return 1;
 }
 
+// TVSTAT, HCNT and VCNT change every frame and no layer reads them: compared without them.
+static int ReuseRegsEqual(const Vdp2 * a, const Vdp2 * b)
+{
+   const u8 * x = (const u8 *)a, * y = (const u8 *)b;
+   return !memcmp(x, y, 4) && !memcmp(x + 6, y + 6, 2) && !memcmp(x + 12, y + 12, sizeof(Vdp2) - 12);
+}
+
+// Emulation thread, layer threads idle, before the snapshot is overwritten: would the layers come out as last
+// frame? Everything the layer functions and the sprite layer read is compared.
+static int ReuseLayersUnchanged(void)
+{
+   int same = reuse_prev_valid, i, spr = CanUseSpriteThread();
+
+   if (!vidsoft_reuse || vidsoft_t3_async != 2 || vidsoft_num_layer_threads <= 0 || !vidsoft_t2_copy ||
+       (Vdp2Regs->EXTEN & 1) || vdp2_interlace || !spr)
+   {
+      reuse_prev_valid = 0;
+      vidsoft_reuse_why[0]++;
+      return 0;
+   }
+   // a swap shows the other VDP1 frame buffer: unchanged if both hold the same picture (the VDP1 thread is idle
+   // here, the swap waited for it, and the next draw has not started)
+   if (same && reuse_gen != vdp1_front_gen && memcmp(vdp1frontframebuffer, vdp1backframebuffer, 0x40000))
+      { same = 0; vidsoft_reuse_why[7]++; }
+   if (same && (reuse_tvmr != Vdp1Regs->TVMR || reuse_w != vdp2width ||
+       reuse_h != vdp2height || reuse_hires != vdp2_x_hires || reuse_tog2 != Vdp2External.disptoggle ||
+       reuse_tog1 != Vdp1External.disptoggle || reuse_sprthr != spr || reuse_v1w != vdp1width ||
+       reuse_v1h != vdp1height || reuse_v1ps != vdp1pixelsize))
+      { same = 0; vidsoft_reuse_why[1]++; }
+   if (same && Vdp2ColorRamDirty)
+   {
+      // written with the same values?
+      if (memcmp(vidsoft_thread_context.color_ram, Vdp2ColorRam, 0x1000))
+         { same = 0; vidsoft_reuse_why[2]++; }
+      else
+         Vdp2ColorRamDirty = 0;
+   }
+   for (i = 0; same && i < 0x80; i++)
+      if (Vdp2RamDirty[i])
+      {
+         if (memcmp(vidsoft_thread_context.ram + (i << 12), Vdp2Ram + (i << 12), 0x1000))
+            { same = 0; vidsoft_reuse_why[3]++; }
+         else
+            Vdp2RamDirty[i] = 0;
+      }
+   if (same && !ReuseRegsEqual(&vidsoft_thread_context.regs, Vdp2Regs))
+      { same = 0; vidsoft_reuse_why[4]++; }
+   for (i = 0; same && i < 270; i++)
+      if (!ReuseRegsEqual(&vidsoft_thread_context.lines[i], &Vdp2Lines[i]))
+         { same = 0; vidsoft_reuse_why[5]++; }
+   if (same && memcmp(vidsoft_thread_context.cell_scroll_data, cell_scroll_data, sizeof(struct CellScrollData) * 270))
+      { same = 0; vidsoft_reuse_why[6]++; }
+   reuse_gen = vdp1_front_gen;
+   reuse_tvmr = Vdp1Regs->TVMR;
+   reuse_w = vdp2width; reuse_h = vdp2height; reuse_hires = vdp2_x_hires;
+   reuse_tog2 = Vdp2External.disptoggle; reuse_tog1 = Vdp1External.disptoggle;
+   reuse_sprthr = spr; reuse_v1w = vdp1width; reuse_v1h = vdp1height; reuse_v1ps = vdp1pixelsize;
+   reuse_prev_valid = 1;
+   return same;
+}
+
 void VIDSoftVdp2DrawScreens(void)
 {
    int draw_priority_0[6] = { 0 };
@@ -4261,6 +4356,17 @@ void VIDSoftVdp2DrawScreens(void)
    layer_priority[TITAN_NBG2] = (Vdp2Regs->PRINB & 0x7);
    layer_priority[TITAN_NBG3] = ((Vdp2Regs->PRINB >> 8) & 0x7);
    layer_priority[TITAN_RBG0] = (Vdp2Regs->PRIR & 0x7);
+
+   reuse_layers_same = ReuseLayersUnchanged();
+   if (reuse_layers_same && vidsoft_reuse == 2)
+      vidsoft_reuse_stats[0]++;   // checked instead of skipped
+   if (reuse_layers_same && vidsoft_reuse == 1)
+   {
+      // same layers as last frame: keep the buffers of the last composite, draw nothing
+      TitanKeepLayers();
+      vidsoft_reuse_stats[0]++;
+      return;
+   }
 
    // the MPEG card draws into NBG1 from outside the layer functions: keep the original order then
    vidsoft_defer_clear = (titan_t1_clear & 4) && !(Vdp2Regs->EXTEN & 1);
@@ -4443,6 +4549,7 @@ void VIDSoftVdp1SwapFrameBuffer(void)
          VidsoftWaitForVdp1Thread();
       }
 
+      vdp1_front_gen++;
       temp = vdp1frontframebuffer;
       vdp1frontframebuffer = vdp1backframebuffer;
       vdp1backframebuffer = temp;
@@ -4530,5 +4637,8 @@ void VIDSoftGetNativeResolution(int *width, int *height, int* interlace)
 
 void VIDSoftVdp2DispOff()
 {
+   // the layers are erased here without a snapshot: the next frame cannot be compared with the one before
+   reuse_prev_valid = 0;
+   reuse_layers_same = 0;
    TitanErase();
 }

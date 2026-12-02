@@ -17,6 +17,7 @@
     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 */
 
+#include <stdio.h>
 #include "titan.h"
 #include "../vidshared.h"
 #include "../vidsoft.h"
@@ -37,6 +38,8 @@ int vidsoft_num_priority_threads = 0;
  * its last clear, 4 = clear a layer on the thread that is about to draw it (vidsoft.c). 0 = the original clear. */
 PORT_SWITCH_DEF(titan_t1_clear);
 static int tt_set;                 /* layer buffer set the video core writes to (see TitanRenderPrepare) */
+/* frame reuse: back screen buffer of the last composite, set flipped by it, and whether there was one */
+static int tt_last_bs, tt_flipped, tt_last_valid;
 static u8 titan_layer_dirty2[2][6] = { { 1, 1, 1, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1 } };
 static u32 titan_layer_clean2[2][6];
 #define titan_layer_dirty titan_layer_dirty2[tt_set]
@@ -555,6 +558,7 @@ int TitanInit()
    }
 
    tt_r = &tt_context;
+   tt_flipped = tt_last_valid = 0;
    for(i = 0;i < 6;i++)
    {
       int k;
@@ -659,6 +663,7 @@ void TitanSetBlendingMode(int blend_mode)
 // valid for the width in tt_back_width. A line that already holds the colour is not filled again.
 static u32 tt_back_color[2][512];
 static int tt_back_width[2];
+static int tt_bs;        /* back screen buffer being filled; moves at every composite, apart from the layer sets */
 PORT_SWITCH_DEF(titan_back_cache);
 
 void TitanPutBackHLine(s32 y, u32 color)
@@ -669,17 +674,17 @@ void TitanPutBackHLine(s32 y, u32 color)
    if (titan_back_cache && y >= 0 && y < 512 && color != 0xFFFFFFFF)
    {
       // lines sit at y * width in the buffer: another width moves them all
-      if (tt_back_width[tt_set] != tt_context.vdp2width)
+      if (tt_back_width[tt_bs] != tt_context.vdp2width)
       {
-         memset(tt_back_color[tt_set], 0, sizeof(tt_back_color[0]));
-         tt_back_width[tt_set] = tt_context.vdp2width;
+         memset(tt_back_color[tt_bs], 0, sizeof(tt_back_color[0]));
+         tt_back_width[tt_bs] = tt_context.vdp2width;
       }
-      if (tt_back_color[tt_set][y] == color + 1)
+      if (tt_back_color[tt_bs][y] == color + 1)
          return;
-      tt_back_color[tt_set][y] = color + 1;
+      tt_back_color[tt_bs][y] = color + 1;
    }
    else if (y >= 0 && y < 512)
-      tt_back_color[tt_set][y] = 0;
+      tt_back_color[tt_bs][y] = 0;
 
    for (i = 0; i < tt_context.vdp2width; i++)
       buffer[i].pixel = color;
@@ -975,8 +980,83 @@ int TitanRenderPrepare(void)
    tt_set ^= 1;
    for (i = 0; i < 6; i++)
       tt_context.vdp2framebuffer[i] = tt_layers[tt_set][i];
-   tt_context.backscreen = tt_back[tt_set];
+   tt_last_bs = tt_bs;
+   tt_bs ^= 1;
+   tt_context.backscreen = tt_back[tt_bs];
+   tt_flipped = 1;
+   tt_last_valid = 1;
    return 1;
+}
+
+// The layers were not drawn again: go back to the buffers of the last composite (nobody writes them).
+void TitanKeepLayers(void)
+{
+   int i;
+
+   if (!tt_flipped)
+      return;
+   tt_flipped = 0;
+   tt_set ^= 1;
+   for (i = 0; i < 6; i++)
+      tt_context.vdp2framebuffer[i] = tt_layers[tt_set][i];
+}
+
+// Emulation thread, no composite running, layers unchanged since the last composite: would a composite now give
+// the same picture? Compares everything TitanRenderLines reads besides the layer buffers.
+int TitanSameAsLast(int layers_redrawn)
+{
+   int old_simplified = tr_simplified, old_sprite_window = tr_sprite_window, old_interlace = tr_interlace;
+   int old_nactive = tr_nactive, old_active[6], i, y, height;
+
+   if (!tt_last_valid)
+      return 0;
+   memcpy(old_active, tr_active, sizeof(old_active));
+   if (TitanRenderDecide() < 0)
+      return 0;
+   if (tr_interlace || old_interlace)
+      return 0;
+   if (tr_simplified != old_simplified || tr_sprite_window != old_sprite_window || tr_nactive != old_nactive ||
+       memcmp(old_active, tr_active, sizeof(int) * tr_nactive))
+      return 0;
+   if (memcmp(tt_context.layer_priority, tt_render.layer_priority, sizeof(tt_context.layer_priority)) ||
+       tt_context.blend != tt_render.blend || tt_context.trans != tt_render.trans ||
+       tt_context.vdp2width != tt_render.vdp2width || tt_context.vdp2height != tt_render.vdp2height)
+      return 0;
+   // checking mode draws the unchanged layers again into the other set: the buffers differ, the contents must not
+   for (i = 0; !layers_redrawn && i < 6; i++)
+      if (tt_context.vdp2framebuffer[i] != tt_render.vdp2framebuffer[i])
+         return 0;
+   height = tt_context.vdp2height;
+   if (height > 512 || tt_back_width[tt_bs] != tt_context.vdp2width || tt_back_width[tt_last_bs] != tt_context.vdp2width)
+      return 0;
+   for (y = 0; y < height; y++)
+      if (tt_back_color[tt_bs][y] == 0 || tt_back_color[tt_bs][y] != tt_back_color[tt_last_bs][y])
+         return 0;
+   for (i = 1; i < 4; i++)
+      if (memcmp(tt_context.linescreen[i], tt_render_linescreen[i], sizeof(u32) * 512))
+         return 0;
+   return 1;
+}
+
+// Checking aid: number of layers whose two buffers differ over the visible area.
+int TitanCompareSets(void)
+{
+   int i, n = 0;
+   size_t size = sizeof(struct PixelData) * tt_context.vdp2width * tt_context.vdp2height;
+
+   for (i = 0; i < 6; i++)
+      if (memcmp(tt_layers[0][i], tt_layers[1][i], size))
+      {
+         size_t k, cnt = 0, first = 0;
+         const u8 * x = (const u8 *)tt_layers[0][i], * y = (const u8 *)tt_layers[1][i];
+         for (k = 0; k < size; k++)
+            if (x[k] != y[k]) { if (!cnt) first = k; cnt++; }
+         fprintf(stderr, "REUSEDIFF layer=%d bytes=%u first=%u (pixel %u,%u field byte %u) %dx%d dirty=%d/%d\n", i, (unsigned)cnt,
+                 (unsigned)first, (unsigned)(first / 8 % tt_context.vdp2width), (unsigned)(first / 8 / tt_context.vdp2width),
+                 (unsigned)(first % 8), tt_context.vdp2width, tt_context.vdp2height, titan_layer_dirty2[0][i], titan_layer_dirty2[1][i]);
+         n++;
+      }
+   return n;
 }
 
 // Any thread: composite the frame frozen by TitanRenderPrepare.
