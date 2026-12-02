@@ -42,6 +42,7 @@
 #include "scspdsp.h"
 #include "scu.h"
 #include "sh2core.h"
+#include "sh2_ppc/track.h"
 #include "smpc.h"
 #include "vidsoft.h"
 #include "vdp2.h"
@@ -503,6 +504,7 @@ void YabauseResetNoLoad(void) {
    YabauseStopSlave();
    memset(HighWram, 0, 0x100000);
    memset(LowWram, 0, 0x100000);
+   SH2PPCFlushAll();
 
    // Reset CS0 area here
    // Reset CS1 area here

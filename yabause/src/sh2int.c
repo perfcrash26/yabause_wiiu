@@ -3210,3 +3210,8 @@ void SH2InterpreterSetInterrupts(SH2_struct *context, int num_interrupts,
 }
 
 //////////////////////////////////////////////////////////////////////////////
+
+#if defined(SH2_PPC) && SH2_PPC
+// the block-timed SH-2 core with the PowerPC recompiler is built on this interpreter (sh2_ppc/)
+#include "sh2_ppc/sh2int_ppc.h"
+#endif

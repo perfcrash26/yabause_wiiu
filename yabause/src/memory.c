@@ -38,6 +38,7 @@
 #include "debug.h"
 #include "error.h"
 #include "sh2core.h"
+#include "sh2_ppc/track.h"
 #include "scsp.h"
 #include "scu.h"
 #include "smpc.h"
@@ -225,6 +226,7 @@ u32 FASTCALL HighWramMemoryReadLong(u32 addr)
 
 void FASTCALL HighWramMemoryWriteByte(u32 addr, u8 val)
 {
+   SH2PPC_WRITE(0, addr & 0xFFFFF, 1);
    T2WriteByte(HighWram, addr & 0xFFFFF, val);
 }
 
@@ -232,6 +234,7 @@ void FASTCALL HighWramMemoryWriteByte(u32 addr, u8 val)
 
 void FASTCALL HighWramMemoryWriteWord(u32 addr, u16 val)
 {
+   SH2PPC_WRITE(0, addr & 0xFFFFF, 2);
    T2WriteWord(HighWram, addr & 0xFFFFF, val);
 }
 
@@ -239,6 +242,7 @@ void FASTCALL HighWramMemoryWriteWord(u32 addr, u16 val)
 
 void FASTCALL HighWramMemoryWriteLong(u32 addr, u32 val)
 {
+   SH2PPC_WRITE(0, addr & 0xFFFFF, 4);
    T2WriteLong(HighWram, addr & 0xFFFFF, val);
 }
 
@@ -267,6 +271,7 @@ u32 FASTCALL LowWramMemoryReadLong(u32 addr)
 
 void FASTCALL LowWramMemoryWriteByte(u32 addr, u8 val)
 {
+   SH2PPC_WRITE(1, addr & 0xFFFFF, 1);
    T2WriteByte(LowWram, addr & 0xFFFFF, val);
 }
 
@@ -274,6 +279,7 @@ void FASTCALL LowWramMemoryWriteByte(u32 addr, u8 val)
 
 void FASTCALL LowWramMemoryWriteWord(u32 addr, u16 val)
 {
+   SH2PPC_WRITE(1, addr & 0xFFFFF, 2);
    T2WriteWord(LowWram, addr & 0xFFFFF, val);
 }
 
@@ -281,6 +287,7 @@ void FASTCALL LowWramMemoryWriteWord(u32 addr, u16 val)
 
 void FASTCALL LowWramMemoryWriteLong(u32 addr, u32 val)
 {
+   SH2PPC_WRITE(1, addr & 0xFFFFF, 4);
    T2WriteLong(LowWram, addr & 0xFFFFF, val);
 }
 
@@ -1820,6 +1827,7 @@ int YabLoadStateStream(const void * stream, size_t size_stream)
    MemStateRead((void *)BupRam, 0x10000, 1, stream);
    MemStateRead((void *)HighWram, 0x100000, 1, stream);
    MemStateRead((void *)LowWram, 0x100000, 1, stream);
+   SH2PPCFlushAll();
 
    MemStateRead((void *)&yabsys.DecilineCount, sizeof(int), 1, stream);
    MemStateRead((void *)&yabsys.LineCount, sizeof(int), 1, stream);

@@ -34,6 +34,9 @@
 #ifdef HAVE_PLAY_JIT
 #include "sh2_jit.h"
 #endif
+#if defined(SH2_PPC) && SH2_PPC
+#include "sh2_ppc/sh2blk.h"
+#endif
 
 yabauseinit_struct yinit;
 
@@ -466,6 +469,9 @@ M68K_struct *M68KCoreList[] = {
 SH2Interface_struct *SH2CoreList[] = {
     &SH2Interpreter,
     &SH2DebugInterpreter,
+#if defined(SH2_PPC) && SH2_PPC
+    &SH2PPC,
+#endif
 #ifdef HAVE_PLAY_JIT
     &SH2Jit,
 #endif
@@ -1110,6 +1116,8 @@ bool retro_load_game(const struct retro_game_info *info)
    yinit.sh2coretype          = SH2CORE_JIT;
    yinit.use_scu_dsp_jit      = 1;
    yinit.use_scsp_dsp_dynarec = 1;
+#elif defined(SH2_PPC) && SH2_PPC
+   yinit.sh2coretype          = sh2_block ? SH2CORE_PPC : SH2CORE_INTERPRETER;
 #else
    yinit.sh2coretype          = SH2CORE_INTERPRETER;
 #endif
