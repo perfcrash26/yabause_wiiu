@@ -3726,6 +3726,8 @@ void VIDSoftVdp2DrawStart(void)
 //////////////////////////////////////////////////////////////////////////////
 
 
+#include "vidsoft_sprite_fast.h"
+
 void VidsoftDrawSprite(Vdp2 * vdp2_regs, u8 * spr_window_mask, u8* vdp1_front_framebuffer, u8 * vdp2_ram, Vdp1* vdp1_regs, Vdp2* vdp2_lines, u8*color_ram)
 {
    int i, i2;
@@ -3743,6 +3745,7 @@ void VidsoftDrawSprite(Vdp2 * vdp2_regs, u8 * spr_window_mask, u8* vdp1_front_fr
    int start_line = 0, line_increment = 0;
    int sprite_window_enabled = vdp2_regs->SPCTL & 0x10;
    int vdp1spritetype = 0;
+   int sprite_fast_started = 0;
 
    if (sprite_window_enabled)
    {
@@ -3823,6 +3826,63 @@ void VidsoftDrawSprite(Vdp2 * vdp2_regs, u8 * spr_window_mask, u8* vdp1_front_fr
             y = i2;
          }
 
+         if (vidsoft_sprite_fast && !sprite_window_enabled && !(vdp1_regs->TVMR & 2) && !vdp2_interlace &&
+             vdp1pixelsize == 2 && vdp1width == 512 && !vdp2_x_hires && (wctl & 0x2a) == 0 &&
+             ((vdp2_regs->WCTLD >> 8) & 0x2a) == 0)
+         {
+            // nothing depends on the screen position: one table look-up per frame buffer value
+            static u32 FASTCALL (*last_post)(void *, u32);
+            static int last_cor, last_cog, last_cob;
+            vidsoft_sprite_stats[0]++;
+            if (!(wctl & 0x80))   // TestBothWindow with every window off: 1 unless bit 7 is set
+            {
+               struct SpriteCtx c;
+               struct PixelData * row = TitanLayerRow(TITAN_SPRITE, output_y);
+               const u16 * fb = (const u16 *)vdp1_front_framebuffer + (y * vdp1width);
+               struct PixelData t;
+               if (!sprite_fast_started || last_post != info.PostPixelFetchCalc || last_cor != info.cor ||
+                   last_cog != info.cog || last_cob != info.cob)
+               {
+                  sprite_fast_started = 1;
+                  last_post = info.PostPixelFetchCalc; last_cor = info.cor; last_cog = info.cog; last_cob = info.cob;
+                  if (++sprite_gen == 0)
+                  {
+                     memset(sprite_tab, 0, sizeof(sprite_tab));
+                     sprite_gen = 1;
+                  }
+               }
+               c.colormode = colormode; c.SPCCCS = SPCCCS; c.SPCCN = SPCCN; c.spritetype = vdp1spritetype;
+               c.cccalc = !((vdp2_regs->WCTLD >> 8) & 0x80) && (vdp2_regs->CCCTL & 0x40);
+               c.ccctl = vdp2_regs->CCCTL;
+               c.coloroffset = vdp1coloroffset;
+               c.prioritytable = prioritytable; c.colorcalctable = colorcalctable; c.color_ram = color_ram;
+               c.info = &info;
+               t.linescreen = info.linescreen;
+               t.shadow_enabled = info.titan_shadow_enabled;
+               for (i = 0; i < vdp2width; i++)
+               {
+                  const u16 v = fb[i];
+                  struct SpriteEnt * e;
+                  if (v == 0)
+                     continue;
+                  e = &sprite_tab[v];
+                  if (e->gen != sprite_gen)
+                  {
+                     SpriteResolve16(&c, v, e);
+                     e->gen = sprite_gen;
+                  }
+                  if (e->priority == 0)
+                     continue;
+                  t.pixel = e->value;
+                  t.priority = e->priority;
+                  t.shadow_type = e->shadow;
+                  row[i] = t;
+               }
+            }
+            output_y++;
+            continue;
+         }
+         vidsoft_sprite_stats[1]++;
          for (i = 0; i < vdp2width; i++)
          {
 
