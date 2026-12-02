@@ -239,3 +239,15 @@ ifeq ($(USE_RGB_565), 1)
 else
     FLAGS += -DUSE_16BPP=1 -DUSE_RGB_555=1
 endif
+
+# Build groups of the Wii U port (yabause/src/portgroups.h): on for the Wii U; elsewhere with PORT_GROUPS=1 (the
+# x86 test build). TEST_SWITCHES=1 makes the groups' switches variables again (verify modes, test builds only).
+ifeq ($(platform), wiiu)
+	PORT_GROUPS ?= 1
+endif
+ifeq ($(PORT_GROUPS), 1)
+	FLAGS += -DVIDSOFT_FAST=1 -DVIDSOFT_ASYNC=1
+endif
+ifeq ($(TEST_SWITCHES), 1)
+	FLAGS += -DYAB_TEST_SWITCHES=1
+endif

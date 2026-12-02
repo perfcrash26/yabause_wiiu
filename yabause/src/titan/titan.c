@@ -23,6 +23,7 @@
 #include "../threads.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 /* private */
 typedef u32 (*TitanBlendFunc)(u32 top, u32 bottom);
@@ -32,14 +33,12 @@ extern int vdp2_interlace;
 
 int vidsoft_num_priority_threads = 0;
 
-struct PixelData
-{
-   u32 pixel;
-   u8 priority;
-   u8 linescreen;
-   u8 shadow_type;
-   u8 shadow_enabled;
-};
+/* Frame clear of the layer buffers. Bits: 1 = clear with dcbz (Wii U), 2 = skip a layer that was not drawn since
+ * its last clear, 4 = clear a layer on the thread that is about to draw it (vidsoft.c). 0 = the original clear. */
+PORT_SWITCH_DEF(titan_t1_clear);
+static u8 titan_layer_dirty[6] = { 1, 1, 1, 1, 1, 1 };
+static u32 titan_layer_clean[6];        /* bytes from the start of the buffer known to be zero */
+u32 titan_t1_stats[6][2];           /* per layer: clears done, clears skipped */
 
 static struct TitanContext {
    int inited;
@@ -381,6 +380,8 @@ finished:
    return pixel_stack[0].pixel;
 }
 
+#include "titan_clear.h"
+
 /* public */
 int TitanInit()
 {
@@ -420,7 +421,9 @@ int TitanInit()
    }
 
    for(i = 0;i < 6;i++)
+   {
       memset(tt_context.vdp2framebuffer[i], 0, sizeof(u32) * 704 * 256);
+   }
 
    for(i = 1;i < 4;i++)
       memset(tt_context.linescreen[i], 0, sizeof(u32) * 512);
@@ -428,17 +431,40 @@ int TitanInit()
    return 0;
 }
 
+// A layer is drawn by one thread at a time, and the hand-off flags order that thread and the emulation thread,
+// so the per-layer state below needs no lock.
+void TitanTouchLayer(int layer)
+{
+   titan_layer_dirty[layer] = 1;
+}
+
+void TitanEraseLayer(int layer)
+{
+   int height = tt_context.vdp2height;
+   u32 size;
+
+   if (vdp2_interlace)
+      height /= 2;
+   size = sizeof(struct PixelData) * tt_context.vdp2width * height;
+
+   if ((titan_t1_clear & 2) && !titan_layer_dirty[layer] && titan_layer_clean[layer] >= size)
+   {
+      titan_t1_stats[layer][1]++;
+      return;
+   }
+   titan_t1_stats[layer][0]++;
+
+   TitanClear(tt_context.vdp2framebuffer[layer], size);
+   titan_layer_dirty[layer] = 0;
+   titan_layer_clean[layer] = size;
+}
+
 void TitanErase()
 {
    int i = 0;
 
-   int height = tt_context.vdp2height;
-
-   if (vdp2_interlace)
-      height /= 2;
-
    for (i = 0; i < 6; i++)
-      memset(tt_context.vdp2framebuffer[i], 0, sizeof(struct PixelData) * tt_context.vdp2width * height);
+      TitanEraseLayer(i);
 }
 
 int TitanDeInit()

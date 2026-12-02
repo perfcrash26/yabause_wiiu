@@ -845,6 +845,7 @@ static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* re
 
    scrolly = info->y;
 
+   TitanTouchLayer(info->titan_which_layer);
    clip[0].xstart = clip[0].ystart = clip[0].xend = clip[0].yend = 0;
    clip[1].xstart = clip[1].ystart = clip[1].xend = clip[1].yend = 0;
    ReadWindowData(info->wctl, clip, regs);
@@ -1146,6 +1147,7 @@ static void FASTCALL Vdp2DrawRotationFP(vdp2draw_struct *info, vdp2rotationparam
    linewnd0addr = linewnd1addr = 0;
    ReadLineWindowData(&info->islinewindow, info->wctl, &linewnd0addr, &linewnd1addr, regs);
 
+   TitanTouchLayer(info->titan_which_layer);
    Vdp2ReadRotationTableFP(info->rotatenum, p, regs, ram);
 
    if (!p->coefenab)
@@ -2078,6 +2080,15 @@ struct {
    struct CellScrollData cell_scroll_data[270];
 }vidsoft_thread_context;
 
+// Layer buffer clear (see titan_t1_clear): with bit 4 the thread that draws a layer clears it first.
+static volatile int vidsoft_defer_clear = 0;
+
+static void VidsoftLayerPre(int layer)
+{
+   if (vidsoft_defer_clear)
+      TitanEraseLayer(layer);
+}
+
 #define DECLARE_THREAD(NAME, LAYER, FUNC) \
 void NAME(void * data) \
 { \
@@ -2086,6 +2097,7 @@ void NAME(void * data) \
       if (YabFlagGet(&vidsoft_thread_context.need_draw[LAYER])) \
       { \
          YabFlagSet(&vidsoft_thread_context.need_draw[LAYER], 0); \
+         VidsoftLayerPre(LAYER); \
          FUNC(vidsoft_thread_context.lines, &vidsoft_thread_context.regs, vidsoft_thread_context.ram, vidsoft_thread_context.color_ram, vidsoft_thread_context.cell_scroll_data); \
          YabFlagSet(&vidsoft_thread_context.draw_finished[LAYER], 1); \
       } \
@@ -2149,6 +2161,7 @@ void VidsoftSpriteThread(void * data)
       if (YabFlagGet(&vidsoft_thread_context.need_draw[TITAN_SPRITE]))
       {
          YabFlagSet(&vidsoft_thread_context.need_draw[TITAN_SPRITE], 0);
+         VidsoftLayerPre(TITAN_SPRITE);
          VidsoftDrawSprite(&vidsoft_thread_context.regs, sprite_window_mask, vdp1frontframebuffer, vidsoft_thread_context.ram, Vdp1Regs,vidsoft_thread_context.lines, vidsoft_thread_context.color_ram);
          YabFlagSet(&vidsoft_thread_context.draw_finished[TITAN_SPRITE], 1);
       }
@@ -3639,6 +3652,7 @@ void VidsoftDrawSprite(Vdp2 * vdp2_regs, u8 * spr_window_mask, u8* vdp1_front_fr
          Vdp2ReadRotationTableFP(0, &p, vdp2_regs, vdp2_ram);
 
       info.titan_which_layer = TITAN_SPRITE;
+      TitanTouchLayer(TITAN_SPRITE);
 
       info.linescreen = (vdp2_regs->LNCLEN >> 5) & 1;
 
@@ -3965,9 +3979,12 @@ void VidsoftStartLayerThread(int * layer_priority, int * draw_priority_0, int * 
       }
       else
       {
+        VidsoftLayerPre(which_layer);
         (*layer_func) (Vdp2Lines, Vdp2Regs, Vdp2Ram, Vdp2ColorRam, cell_scroll_data);
       }
    }
+   else if (vidsoft_defer_clear)
+      TitanEraseLayer(which_layer);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -4013,7 +4030,10 @@ void VIDSoftVdp2DrawScreens(void)
    layer_priority[TITAN_NBG3] = ((Vdp2Regs->PRINB >> 8) & 0x7);
    layer_priority[TITAN_RBG0] = (Vdp2Regs->PRIR & 0x7);
 
-   TitanErase();
+   // the MPEG card draws into NBG1 from outside the layer functions: keep the original order then
+   vidsoft_defer_clear = (titan_t1_clear & 4) && !(Vdp2Regs->EXTEN & 1);
+   if (!vidsoft_defer_clear)
+      TitanErase();
 
    if (Vdp2Regs->SFPRMD & 0x3FF)
    {
@@ -4043,6 +4063,7 @@ void VIDSoftVdp2DrawScreens(void)
    }
    else
    {
+      VidsoftLayerPre(TITAN_SPRITE);
       VidsoftDrawSprite(Vdp2Regs, sprite_window_mask, vdp1frontframebuffer, Vdp2Ram, Vdp1Regs, Vdp2Lines, Vdp2ColorRam);
    }
 
@@ -4056,10 +4077,15 @@ void VIDSoftVdp2DrawScreens(void)
    }
    else
    {
+      VidsoftLayerPre(TITAN_NBG0);
       Vdp2DrawNBG0(Vdp2Lines, Vdp2Regs, Vdp2Ram, Vdp2ColorRam, cell_scroll_data);
+      VidsoftLayerPre(TITAN_NBG1);
       Vdp2DrawNBG1(Vdp2Lines, Vdp2Regs, Vdp2Ram, Vdp2ColorRam, cell_scroll_data);
+      VidsoftLayerPre(TITAN_NBG2);
       Vdp2DrawNBG2(Vdp2Lines, Vdp2Regs, Vdp2Ram, Vdp2ColorRam, cell_scroll_data);
+      VidsoftLayerPre(TITAN_NBG3);
       Vdp2DrawNBG3(Vdp2Lines, Vdp2Regs, Vdp2Ram, Vdp2ColorRam, cell_scroll_data);
+      VidsoftLayerPre(TITAN_RBG0);
       Vdp2DrawRBG0(Vdp2Lines, Vdp2Regs, Vdp2Ram, Vdp2ColorRam, cell_scroll_data);
    }
 }

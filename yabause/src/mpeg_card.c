@@ -378,6 +378,7 @@ void mpeg_render()
    int mosaic_y = (mpeg_card.mosaic_blur >> 12) & 0xf;
 
    info.titan_which_layer = TITAN_NBG1;
+   TitanTouchLayer(TITAN_NBG1);
 
    if (window_x_offset < 0)
       window_x_offset = 0;

@@ -38,9 +38,23 @@
 #define TITAN_NORMAL_SHADOW 1
 #define TITAN_MSB_SHADOW 2
 
+struct PixelData
+{
+   u32 pixel;
+   u8 priority;
+   u8 linescreen;
+   u8 shadow_type;
+   u8 shadow_enabled;
+};
+struct PixelData * TitanLayerRow(int layer, s32 y);
+
 int TitanInit();
 int TitanDeInit();
 void TitanErase();
+void TitanEraseLayer(int layer);
+void TitanTouchLayer(int layer);
+#include "../portgroups.h"
+extern u32 titan_t1_stats[6][2];
 
 void TitanSetResolution(int width, int height);
 void TitanGetResolution(int * width, int * height);

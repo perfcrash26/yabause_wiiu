@@ -37,6 +37,7 @@ void VIDSoftSetNumPriorityThreads(int num);
 void Vdp2GetInterlaceInfo(int * start_line, int * line_increment);
 
 void VIDSoftSetNumLayerThreads(int num);
+#include "portgroups.h"
 
 void VIDSoftSetVdp1ThreadEnable(int b);
 
