@@ -1633,6 +1633,16 @@ static s32 scsp_lfo_step[32];                 // directly give the lfo counter s
 static s32 scsp_tl_table[256];                // table of values for total level attentuation
 
 static u8 scsp_reg[0x1000];
+// The register mirror holds each 32-bit group in host order. Byte a of a group is at a ^ 3 and word a at a ^ 2
+// on a little-endian host, and at a itself on a big-endian host (unswapped there, a byte write followed by a
+// word read returned the two bytes exchanged).
+#ifdef WORDS_BIGENDIAN
+#define SCSP_REG_BX 0
+#define SCSP_REG_WX 0
+#else
+#define SCSP_REG_BX 3
+#define SCSP_REG_WX 2
+#endif
 
 static u8 *scsp_isr;
 static u8 *scsp_ccr;
@@ -1751,7 +1761,7 @@ scsp_dma (void)
                scsp.dmea, scsp.drga, scsp.dmlen);
     }
 
-  scsp_ccr[0x16 ^ 3] &= 0xE0;
+  scsp_ccr[0x16 ^ SCSP_REG_BX] &= 0xE0;
 
   scsp_sound_interrupt (0x10);
   scsp_main_interrupt (0x10);
@@ -1914,7 +1924,7 @@ scsp_slot_set_b (u32 s, u32 a, u8 d)
 
   SCSPLOG("slot %d : reg %.2X = %.2X\n", s, a & 0x1F, d);
 
-  scsp_isr[a ^ 3] = d;
+  scsp_isr[a ^ SCSP_REG_BX] = d;
 
   switch (a & 0x1F)
     {
@@ -2207,7 +2217,7 @@ scsp_slot_set_w (u32 s, s32 a, u16 d)
 
   SCSPLOG ("slot %d : reg %.2X = %.4X\n", s, a & 0x1E, d);
 
-  *(u16 *)&scsp_isr[a ^ 2] = d;
+  *(u16 *)&scsp_isr[a ^ SCSP_REG_WX] = d;
 
   switch (a & 0x1E)
     {
@@ -2437,7 +2447,7 @@ scsp_slot_set_w (u32 s, s32 a, u16 d)
 static u8
 scsp_slot_get_b (u32 s, u32 a)
 {
-  u8 val = scsp_isr[a ^ 3];
+  u8 val = scsp_isr[a ^ SCSP_REG_BX];
 
   // Mask out keyonx
   if ((a & 0x1F) == 0x00) val &= 0xEF;
@@ -2449,7 +2459,7 @@ scsp_slot_get_b (u32 s, u32 a)
 
 static u16 scsp_slot_get_w(u32 s, u32 a)
 {
-  u16 val = *(u16 *)&scsp_isr[a ^ 2];
+  u16 val = *(u16 *)&scsp_isr[a ^ SCSP_REG_WX];
 
   if ((a & 0x1E) == 0x00) return val &= 0xEFFF;
 
@@ -2469,7 +2479,7 @@ scsp_set_b (u32 a, u8 d)
       SCSPLOG("scsp : reg %.2X = %.2X\n", a & 0x3F, d);
     }
 
-  scsp_ccr[a ^ 3] = d;
+  scsp_ccr[a ^ SCSP_REG_BX] = d;
 
   switch (a & 0x3F)
     {
@@ -2643,7 +2653,7 @@ scsp_set_w (u32 a, u16 d)
       SCSPLOG("scsp : reg %.2X = %.4X\n", a & 0x3E, d);
     }
 
-  *(u16 *)&scsp_ccr[a ^ 2] = d;
+  *(u16 *)&scsp_ccr[a ^ SCSP_REG_WX] = d;
 
   switch (a & 0x3E)
     {
@@ -2778,7 +2788,7 @@ scsp_get_b (u32 a)
   switch (a)
     {
     case 0x01: // VER/MVOL
-      scsp_ccr[a ^ 3] &= 0x0F;
+      scsp_ccr[a ^ SCSP_REG_BX] &= 0x0F;
       break;
 
     case 0x04: // Midi flags register
@@ -2815,7 +2825,7 @@ scsp_get_b (u32 a)
       return scsp.mcipd;
     }
 
-  return scsp_ccr[a ^ 3];
+  return scsp_ccr[a ^ SCSP_REG_BX];
 }
 
 static u16
@@ -2831,7 +2841,7 @@ scsp_get_w (u32 a)
   switch (a)
     {
     case 0x00: // MEM4MB/DAC18B/VER/MVOL
-      *(u16 *)&scsp_ccr[a ^ 2] &= 0xFF0F;
+      *(u16 *)&scsp_ccr[a ^ SCSP_REG_WX] &= 0xFF0F;
       break;
 
     case 0x04: // Midi flags/MIBUF
@@ -2866,7 +2876,7 @@ scsp_get_w (u32 a)
       return scsp.mcipd;
     }
 
-  return *(u16 *)&scsp_ccr[a ^ 2];
+  return *(u16 *)&scsp_ccr[a ^ SCSP_REG_WX];
 }
 
 ////////////////////////////////////////////////////////////////
@@ -3928,7 +3938,7 @@ scsp_w_b (u32 a, u8 d)
   else if (a < 0xee4)
     {
       a &= 0x3ff;
-      scsp_dcr[a ^ 3] = d;
+      scsp_dcr[a ^ SCSP_REG_BX] = d;
       return;
     }
 
@@ -4019,7 +4029,7 @@ scsp_w_w (u32 a, u16 d)
   else if (a < 0xee4)
     {
       a &= 0x3ff;
-      *(u16 *)&scsp_dcr[a ^ 2] = d;
+      *(u16 *)&scsp_dcr[a ^ SCSP_REG_WX] = d;
       return;
     }
 
