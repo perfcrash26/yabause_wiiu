@@ -188,6 +188,28 @@ int vidsoft_vdp1_thread_enabled = 0;
 #error "OPTIMIZED_DMA (scu.c) writes VDP RAM directly: mark Vdp1RamDirty / Vdp2RamDirty there first"
 #endif
 PORT_SWITCH_DEF(vidsoft_t2_copy);
+// T3: 1 = the composite of a frame runs on a helper thread while the emulation goes on; the frame is handed to
+// the frontend at the next V-blank OUT (VIDSoftFrameSync). 0 = composite on the emulation thread at V-blank IN.
+PORT_SWITCH_DEF(vidsoft_t3_async);   // 2 = as 1, but the frame is handed over one frame later and nothing waits for it
+// T4: 1 = every enabled layer is drawn by its thread whatever the thread count setting says.
+PORT_SWITCH_DEF(vidsoft_t4_layers);
+u32 vidsoft_t3_stats[3];   // frames composited in the background, sync calls that had to wait, wait loops
+static struct {
+   volatile int need_draw;
+   volatile int draw_finished;
+   int pending;
+   int width, height;
+   int started;
+   pixel_t * buf;            // display buffer of the composite in flight
+   pixel_t * ready;          // mode 2: finished frame waiting for V-blank OUT
+   int ready_width, ready_height;
+   int deliver_width, deliver_height;
+} vidsoft_finish = { 0, 1, 0, 0, 0, 0, NULL, NULL, 0, 0, 0, 0 };
+static pixel_t * dispbuffer2 = NULL;   // second display buffer (t3_async=2)
+// set while VIDSoftFrameSync hands a deferred frame to the frontend; the frontend hook below runs at V-blank IN
+int vidsoft_frame_deferred = 0;
+void (*vidsoft_frame_end_hook)(void) = NULL;
+void VIDSoftFrameSync(void);
 u32 vidsoft_t2_stats[4];   // pages copied: VDP2 RAM, VDP1 RAM; snapshots taken (VDP2); verify mismatches
 
 static void VidsoftSnapshotRam(u8 * dst, const u8 * src, u8 * dirty, int which)
@@ -2217,6 +2239,10 @@ static int vidsoft_threads_started = 0;
 
 static void VidsoftWaitForAllThreads(void)
 {
+   VIDSoftFrameSync();
+   while (!YabFlagGet(&vidsoft_finish.draw_finished)) {}
+   vidsoft_finish.pending = 0;
+   vidsoft_finish.ready = NULL;
    int i;
 
    if (!vidsoft_threads_started)
@@ -3974,6 +4000,57 @@ void VidsoftDrawSprite(Vdp2 * vdp2_regs, u8 * spr_window_mask, u8* vdp1_front_fr
    }
 }
 
+static void VidsoftFinishThread(void * data)
+{
+   (void)data;
+   for (;;)
+   {
+      if (YabFlagGet(&vidsoft_finish.need_draw))
+      {
+         YabFlagSet(&vidsoft_finish.need_draw, 0);
+         TitanRenderRun(vidsoft_finish.buf);
+         if (OSDUseBuffer())
+            OSDDisplayMessages(vidsoft_finish.buf, vidsoft_finish.width, vidsoft_finish.height);
+         YabFlagSet(&vidsoft_finish.draw_finished, 1);
+      }
+      YabThreadSleep();
+   }
+}
+
+// Emulation thread: wait for the background composite and hand the frame to the frontend.
+void VIDSoftFrameSync(void)
+{
+   if (vidsoft_t3_async == 2)
+   {
+      if (vidsoft_finish.ready)
+      {
+         pixel_t * live = dispbuffer;
+         dispbuffer = vidsoft_finish.ready;
+         vidsoft_finish.deliver_width = vidsoft_finish.ready_width;
+         vidsoft_finish.deliver_height = vidsoft_finish.ready_height;
+         vidsoft_finish.ready = NULL;
+         vidsoft_frame_deferred = 1;
+         YuiSwapBuffers();
+         vidsoft_frame_deferred = 0;
+         dispbuffer = live;
+      }
+      return;
+   }
+   if (!vidsoft_finish.pending)
+      return;
+   if (!YabFlagGet(&vidsoft_finish.draw_finished))
+   {
+      vidsoft_t3_stats[1]++;
+      while (!YabFlagGet(&vidsoft_finish.draw_finished)) { vidsoft_t3_stats[2]++; }
+   }
+   vidsoft_finish.pending = 0;
+   vidsoft_finish.deliver_width = vidsoft_finish.width;
+   vidsoft_finish.deliver_height = vidsoft_finish.height;
+   vidsoft_frame_deferred = 1;
+   YuiSwapBuffers();
+   vidsoft_frame_deferred = 0;
+}
+
 void VIDSoftVdp2DrawEnd(void)
 {
    if (vidsoft_num_layer_threads > 0)
@@ -3984,6 +4061,54 @@ void VIDSoftVdp2DrawEnd(void)
       while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_NBG3])) {}
       while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_RBG0])) {}
       while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_SPRITE])) {}
+   }
+
+   if (vidsoft_t3_async && vidsoft_num_layer_threads > 0)
+   {
+      if (vidsoft_t3_async == 2)
+      {
+         // the composite started one frame ago must be over before the next one starts
+         if (!YabFlagGet(&vidsoft_finish.draw_finished))
+         {
+            vidsoft_t3_stats[1]++;
+            while (!YabFlagGet(&vidsoft_finish.draw_finished)) { vidsoft_t3_stats[2]++; }
+         }
+         if (vidsoft_finish.pending)
+         {
+            vidsoft_finish.ready = vidsoft_finish.buf;
+            vidsoft_finish.ready_width = vidsoft_finish.width;
+            vidsoft_finish.ready_height = vidsoft_finish.height;
+         }
+         if (!dispbuffer2)
+            dispbuffer2 = (pixel_t *)calloc(sizeof(pixel_t), 704 * 512);
+      }
+      else
+         VIDSoftFrameSync();
+      if (!vidsoft_finish.started)
+      {
+         vidsoft_finish.started = 1;
+         YabThreadStart(YAB_THREAD_VIDSOFT_FINISH, VidsoftFinishThread, 0);
+      }
+      vidsoft_finish.width = vdp2width;
+      vidsoft_finish.height = vdp2height;
+      if (!vidsoft_finish.buf)
+         vidsoft_finish.buf = dispbuffer;
+      if (TitanRenderPrepare())
+      {
+         if (vidsoft_t3_async == 2 && dispbuffer2)
+            vidsoft_finish.buf = (vidsoft_finish.buf == dispbuffer) ? dispbuffer2 : dispbuffer;
+         else
+            vidsoft_finish.buf = dispbuffer;
+         vidsoft_t3_stats[0]++;
+         YabFlagSet(&vidsoft_finish.draw_finished, 0);
+         YabFlagSet(&vidsoft_finish.need_draw, 1);
+         YabThreadWake(YAB_THREAD_VIDSOFT_FINISH);
+      }
+      vidsoft_finish.pending = 1;
+      if (vidsoft_frame_end_hook)
+         vidsoft_frame_end_hook();
+      VIDSoftVdp1SwapFrameBuffer();
+      return;
    }
 
    TitanRender(dispbuffer);
@@ -4015,7 +4140,7 @@ void VidsoftStartLayerThread(int * layer_priority, int * draw_priority_0, int * 
 {
    if (layer_priority[which_layer] > 0 || draw_priority_0[which_layer])
    {
-      if (*num_threads_dispatched < vidsoft_num_layer_threads)
+      if (vidsoft_t4_layers || *num_threads_dispatched < vidsoft_num_layer_threads)
       {
          /* finished flag first: a worker that sees need_draw may finish before the next store here */
          YabFlagSet(&vidsoft_thread_context.draw_finished[which_layer], 0);
@@ -4324,6 +4449,12 @@ void VIDSoftGetGlSize(int *width, int *height)
    else
 #endif
    {
+      if (vidsoft_frame_deferred)
+      {
+         *width = vidsoft_finish.deliver_width;
+         *height = vidsoft_finish.deliver_height;
+         return;
+      }
       *width = vdp2width;
       *height = vdp2height;
    }

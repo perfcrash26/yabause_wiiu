@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "vdp2.h"
+#include "vidsoft.h"
 #include "debug.h"
 #include "peripheral.h"
 #include "scu.h"
@@ -428,6 +429,8 @@ void Vdp2VBlankOUT(void) {
    static u32 framecount = 0;
    static u64 onesecondticks = 0;
    static VideoInterface_struct * saved = NULL;
+
+   VIDSoftFrameSync();   /* a frame composited in the background is handed over here */
 
    if (vdp2_is_odd_frame)
       vdp2_is_odd_frame = 0;

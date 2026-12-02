@@ -56,6 +56,9 @@ void TitanTouchLayer(int layer);
 #include "../portgroups.h"
 extern u32 titan_t1_stats[6][2];
 
+int TitanRenderPrepare(void);
+void TitanRenderRun(pixel_t * dispbuffer);
+
 void TitanSetResolution(int width, int height);
 void TitanGetResolution(int * width, int * height);
 

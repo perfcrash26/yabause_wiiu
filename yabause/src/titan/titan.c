@@ -36,8 +36,12 @@ int vidsoft_num_priority_threads = 0;
 /* Frame clear of the layer buffers. Bits: 1 = clear with dcbz (Wii U), 2 = skip a layer that was not drawn since
  * its last clear, 4 = clear a layer on the thread that is about to draw it (vidsoft.c). 0 = the original clear. */
 PORT_SWITCH_DEF(titan_t1_clear);
-static u8 titan_layer_dirty[6] = { 1, 1, 1, 1, 1, 1 };
-static u32 titan_layer_clean[6];        /* bytes from the start of the buffer known to be zero */
+static int tt_set;                 /* layer buffer set the video core writes to (see TitanRenderPrepare) */
+static u8 titan_layer_dirty2[2][6] = { { 1, 1, 1, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1 } };
+static u32 titan_layer_clean2[2][6];
+#define titan_layer_dirty titan_layer_dirty2[tt_set]
+#define titan_layer_clean titan_layer_clean2[tt_set]
+/* titan_layer_clean: bytes from the start of the buffer known to be zero */
 u32 titan_t1_stats[6][2];           /* per layer: clears done, clears skipped */
 
 static struct TitanContext {
@@ -58,6 +62,18 @@ static struct TitanContext {
    224,
    NULL,NULL,NULL
 };
+
+// The compositor reads through tt_r. Normally that is tt_context itself. With TitanRenderPrepare the emulation
+// thread hands a frame over: tt_render is a copy of the context (with the layer and back screen buffers that
+// were just filled), and tt_context moves to the second set of buffers, so the next frame can be drawn while
+// this one is composited on another thread.
+static struct TitanContext tt_render;
+static struct TitanContext * tt_r = &tt_context;
+static struct PixelData * tt_layers[2][6];
+static struct PixelData * tt_back[2];
+static u32 * tt_render_linescreen[4];
+static int tr_interlace, tr_odd_frame, tr_sprite_window, tr_simplified;
+extern int vdp2_is_odd_frame;
 
 struct
 {
@@ -112,9 +128,15 @@ static INLINE u32 TitanCreatePixel(u8 alpha, u8 red, u8 green, u8 blue) { return
 #endif
 
 
+static void TitanInterlaceInfo(int * start_line, int * line_increment)
+{
+   *start_line = (tr_interlace && tr_odd_frame) ? 1 : 0;
+   *line_increment = tr_interlace ? 2 : 1;
+}
+
 void set_layer_y(const int start_line, int * layer_y)
 {
-   if (vdp2_interlace)
+   if (tr_interlace)
       *layer_y = start_line / 2;
    else
       *layer_y = start_line;
@@ -127,19 +149,19 @@ void TitanRenderLinesSimplified(pixel_t * dispbuffer, int start_line, int end_li
    int sorted_layers[8] = { 0 };
    int num_layers = 0;
 
-   if (!tt_context.inited || (!tt_context.trans))
+   if (!tt_r->inited || (!tt_r->trans))
    {
       return;
    }
 
-   Vdp2GetInterlaceInfo(&interlace_line, &line_increment);
+   TitanInterlaceInfo(&interlace_line, &line_increment);
 
    //pre-sort the layers so it doesn't have to be done per-pixel
    for (i = 7; i >= 0; i--)
    {
       for (layer = TITAN_RBG0; layer >= 0; layer--)
       {
-         if (tt_context.layer_priority[layer] > 0 && tt_context.layer_priority[layer] == i)
+         if (tt_r->layer_priority[layer] > 0 && tt_r->layer_priority[layer] == i)
             sorted_layers[num_layers++] = layer;
       }
    }
@@ -151,16 +173,16 @@ void TitanRenderLinesSimplified(pixel_t * dispbuffer, int start_line, int end_li
 
    for (y = start_line + interlace_line; y < end_line; y += line_increment)
    {
-      for (x = 0; x < tt_context.vdp2width; x++)
+      for (x = 0; x < tt_r->vdp2width; x++)
       {
-         int layer_pos = (layer_y * tt_context.vdp2width) + x;
-         i = (y * tt_context.vdp2width) + x;
+         int layer_pos = (layer_y * tt_r->vdp2width) + x;
+         i = (y * tt_r->vdp2width) + x;
 
          dispbuffer[i] = 0;
 
          for (j = 0; j < num_layers; j++)
          {
-            struct PixelData sprite = tt_context.vdp2framebuffer[TITAN_SPRITE][layer_pos];
+            struct PixelData sprite = tt_r->vdp2framebuffer[TITAN_SPRITE][layer_pos];
 
             int bg_layer = sorted_layers[j];
 
@@ -176,12 +198,12 @@ void TitanRenderLinesSimplified(pixel_t * dispbuffer, int start_line, int end_li
                else
                {
                   //otherwise use the back screen pixel
-                  dispbuffer[i] = TitanFixAlpha(tt_context.backscreen[y].pixel);
+                  dispbuffer[i] = TitanFixAlpha(tt_r->backscreen[y].pixel);
                   break;
                }
             }
             //if the top layer is a sprite pixel
-            else if (sprite.priority >= tt_context.layer_priority[bg_layer])
+            else if (sprite.priority >= tt_r->layer_priority[bg_layer])
             {
                //use the sprite pixel if it is not transparent
                if (sprite.pixel)
@@ -193,9 +215,9 @@ void TitanRenderLinesSimplified(pixel_t * dispbuffer, int start_line, int end_li
             else
             {
                //use the bg layer if it is not covered with a sprite pixel and not transparent
-               if (tt_context.vdp2framebuffer[bg_layer][layer_pos].pixel)
+               if (tt_r->vdp2framebuffer[bg_layer][layer_pos].pixel)
                {
-                  dispbuffer[i] = TitanFixAlpha(tt_context.vdp2framebuffer[bg_layer][layer_pos].pixel);
+                  dispbuffer[i] = TitanFixAlpha(tt_r->vdp2framebuffer[bg_layer][layer_pos].pixel);
                   break;
                }
             }
@@ -313,9 +335,9 @@ static u32 TitanDigPixel(int pos, int y)
 
       for (which_layer = TITAN_SPRITE; which_layer >= 0; which_layer--)
       {
-         if (tt_context.vdp2framebuffer[which_layer][pos].priority == priority)
+         if (tt_r->vdp2framebuffer[which_layer][pos].priority == priority)
          {
-            pixel_stack[pixel_stack_pos] = tt_context.vdp2framebuffer[which_layer][pos];
+            pixel_stack[pixel_stack_pos] = tt_r->vdp2framebuffer[which_layer][pos];
             pixel_stack_pos++;
 
             if (pixel_stack_pos == 2)
@@ -324,13 +346,13 @@ static u32 TitanDigPixel(int pos, int y)
       }
    }
 
-   pixel_stack[pixel_stack_pos] = tt_context.backscreen[pos];
+   pixel_stack[pixel_stack_pos] = tt_r->backscreen[pos];
 
 finished:
 
    if (pixel_stack[0].linescreen)
    {
-      pixel_stack[0].pixel = tt_context.blend(pixel_stack[0].pixel, tt_context.linescreen[pixel_stack[0].linescreen][y]);
+      pixel_stack[0].pixel = tt_r->blend(pixel_stack[0].pixel, tt_r->linescreen[pixel_stack[0].linescreen][y]);
    }
 
    if ((pixel_stack[0].shadow_type == TITAN_MSB_SHADOW) && ((pixel_stack[0].pixel & TITAN_COLOR_MASK) == 0))
@@ -347,14 +369,14 @@ finished:
    }
    else if (pixel_stack[0].shadow_type == TITAN_MSB_SHADOW && ((pixel_stack[0].pixel & TITAN_COLOR_MASK) != 0))
    {
-      if (tt_context.trans(pixel_stack[0].pixel))
+      if (tt_r->trans(pixel_stack[0].pixel))
       {
          u32 bottom = pixel_stack[1].pixel;
-         pixel_stack[0].pixel = tt_context.blend(pixel_stack[0].pixel, bottom);
+         pixel_stack[0].pixel = tt_r->blend(pixel_stack[0].pixel, bottom);
       }
 
       //sprite self-shadowing, only if sprite window is not enabled
-      if (!(Vdp2Regs->SPCTL & 0x10))
+      if (!tr_sprite_window)
          pixel_stack[0].pixel = TitanBlendPixelsTop(TITAN_SHADOW_PIXEL, pixel_stack[0].pixel);
    }
    else if (pixel_stack[0].shadow_type == TITAN_NORMAL_SHADOW)
@@ -370,10 +392,10 @@ finished:
    }
    else
    {
-      if (tt_context.trans(pixel_stack[0].pixel))
+      if (tt_r->trans(pixel_stack[0].pixel))
       {
          u32 bottom = pixel_stack[1].pixel;
-         pixel_stack[0].pixel = tt_context.blend(pixel_stack[0].pixel, bottom);
+         pixel_stack[0].pixel = tt_r->blend(pixel_stack[0].pixel, bottom);
       }
    }
 
@@ -391,19 +413,28 @@ int TitanInit()
    {
       for(i = 0;i < 6;i++)
       {
-         if ((tt_context.vdp2framebuffer[i] = (struct PixelData *)calloc(sizeof(struct PixelData), 704 * 256)) == NULL)
-            return -1;
+         int k;
+         for (k = 0; k < 2; k++)
+            if ((tt_layers[k][i] = (struct PixelData *)TitanAllocLayer(sizeof(struct PixelData) * 704 * 256)) == NULL)
+               return -1;
+         tt_context.vdp2framebuffer[i] = tt_layers[0][i];
       }
+      tt_set = 0;
 
       /* linescreen 0 is not initialized as it's not used... */
       for(i = 1;i < 4;i++)
       {
          if ((tt_context.linescreen[i] = (u32 *)calloc(sizeof(u32), 512)) == NULL)
             return -1;
+         if ((tt_render_linescreen[i] = (u32 *)calloc(sizeof(u32), 512)) == NULL)
+            return -1;
       }
 
-      if ((tt_context.backscreen = (struct PixelData  *)calloc(sizeof(struct PixelData), 704 * 512)) == NULL)
+      if ((tt_back[0] = (struct PixelData  *)calloc(sizeof(struct PixelData), 704 * 512)) == NULL)
          return -1;
+      if ((tt_back[1] = (struct PixelData  *)calloc(sizeof(struct PixelData), 704 * 512)) == NULL)
+         return -1;
+      tt_context.backscreen = tt_back[0];
 
       for (i = 0; i < 5; i++)
       {
@@ -420,9 +451,16 @@ int TitanInit()
       tt_context.inited = 1;
    }
 
+   tt_r = &tt_context;
    for(i = 0;i < 6;i++)
    {
-      memset(tt_context.vdp2framebuffer[i], 0, sizeof(u32) * 704 * 256);
+      int k;
+      for (k = 0; k < 2; k++)
+      {
+         memset(tt_layers[k][i], 0, sizeof(u32) * 704 * 256);
+         titan_layer_dirty2[k][i] = 1;
+         titan_layer_clean2[k][i] = 0;
+      }
    }
 
    for(i = 1;i < 4;i++)
@@ -472,7 +510,10 @@ int TitanDeInit()
    int i;
 
    for(i = 0;i < 6;i++)
-      free(tt_context.vdp2framebuffer[i]);
+   {
+      free(tt_layers[0][i]);
+      free(tt_layers[1][i]);
+   }
 
    for(i = 1;i < 4;i++)
       free(tt_context.linescreen[i]);
@@ -563,21 +604,21 @@ void TitanRenderLines(pixel_t * dispbuffer, int start_line, int end_line)
    u32 dot;
    int line_increment, interlace_line;
 
-   if (!tt_context.inited || (!tt_context.trans))
+   if (!tt_r->inited || (!tt_r->trans))
    {
       return;
    }
 
-   Vdp2GetInterlaceInfo(&interlace_line, &line_increment);
+   TitanInterlaceInfo(&interlace_line, &line_increment);
 
    set_layer_y(start_line, &layer_y);
    
    for (y = start_line + interlace_line; y < end_line; y += line_increment)
    {
-      for (x = 0; x < tt_context.vdp2width; x++)
+      for (x = 0; x < tt_r->vdp2width; x++)
       {
-         int i = (y * tt_context.vdp2width) + x;
-         int layer_pos = (layer_y * tt_context.vdp2width) + x;
+         int i = (y * tt_r->vdp2width) + x;
+         int layer_pos = (layer_y * tt_r->vdp2width) + x;
 
          dispbuffer[i] = 0;
 
@@ -614,15 +655,19 @@ void TitanStartPriorityThread(int which)
 
 void TitanWaitForPriorityThread(int which)
 {
-   while (!priority_thread_context.draw_finished[which]){}
+   while (!YabFlagGet(&priority_thread_context.draw_finished[which]))
+   {
+      if (tt_r != &tt_context)
+         YabThreadYield();
+   }
 }
 
 void TitanRenderThreads(pixel_t * dispbuffer, int can_use_simplified)
 {
    int i;
    int total_jobs = vidsoft_num_priority_threads + 1;//main thread runs a job
-   int num_lines_per_job = tt_context.vdp2height / total_jobs;
-   int remainder = tt_context.vdp2height % total_jobs;
+   int num_lines_per_job = tt_r->vdp2height / total_jobs;
+   int remainder = tt_r->vdp2height % total_jobs;
    int starts[6] = { 0 }; 
    int ends[6] = { 0 };
 
@@ -657,13 +702,14 @@ void TitanRenderThreads(pixel_t * dispbuffer, int can_use_simplified)
    }
 }
 
-void TitanRender(pixel_t * dispbuffer)
+// Reads the live VDP2 registers: emulation thread only.
+static int TitanRenderDecide(void)
 {
    int can_use_simplified_rendering = 1;
 
    if (!tt_context.inited || (!tt_context.trans))
    {
-      return;
+      return -1;
    }
 
    //using color calculation
@@ -688,14 +734,61 @@ void TitanRender(pixel_t * dispbuffer)
    tt_context.layer_priority[TITAN_NBG3] = ((Vdp2Regs->PRINB >> 8) & 0x7);
    tt_context.layer_priority[TITAN_RBG0] = (Vdp2Regs->PRIR & 0x7);
 
+   tr_sprite_window = (Vdp2Regs->SPCTL & 0x10) != 0;
+   tr_interlace = vdp2_interlace;
+   tr_odd_frame = vdp2_is_odd_frame;
+   tr_simplified = can_use_simplified_rendering;
+   return 0;
+}
+
+static void TitanRenderGo(pixel_t * dispbuffer)
+{
    if (vidsoft_num_priority_threads > 0)
    {
-      TitanRenderThreads(dispbuffer, can_use_simplified_rendering);
+      TitanRenderThreads(dispbuffer, tr_simplified);
    }
    else
    {
-      TitanRenderSimplifiedCheck(dispbuffer, 0, tt_context.vdp2height, can_use_simplified_rendering);
+      TitanRenderSimplifiedCheck(dispbuffer, 0, tt_r->vdp2height, tr_simplified);
    }
+}
+
+void TitanRender(pixel_t * dispbuffer)
+{
+   tt_r = &tt_context;
+   if (TitanRenderDecide() < 0)
+      return;
+   TitanRenderGo(dispbuffer);
+}
+
+// Emulation thread, all layer threads idle: freeze the frame that was just drawn for TitanRenderRun and move
+// the video core to the other set of buffers. Returns 0 when there is nothing to composite.
+int TitanRenderPrepare(void)
+{
+   int i;
+
+   if (TitanRenderDecide() < 0)
+      return 0;
+
+   tt_render = tt_context;
+   for (i = 1; i < 4; i++)
+   {
+      memcpy(tt_render_linescreen[i], tt_context.linescreen[i], sizeof(u32) * 512);
+      tt_render.linescreen[i] = tt_render_linescreen[i];
+   }
+   tt_r = &tt_render;
+
+   tt_set ^= 1;
+   for (i = 0; i < 6; i++)
+      tt_context.vdp2framebuffer[i] = tt_layers[tt_set][i];
+   tt_context.backscreen = tt_back[tt_set];
+   return 1;
+}
+
+// Any thread: composite the frame frozen by TitanRenderPrepare.
+void TitanRenderRun(pixel_t * dispbuffer)
+{
+   TitanRenderGo(dispbuffer);
 }
 
 #ifdef WORDS_BIGENDIAN

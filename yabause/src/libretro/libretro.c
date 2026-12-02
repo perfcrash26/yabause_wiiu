@@ -517,6 +517,11 @@ int YuiSetVideoMode(int width, int height, int bpp, int fullscreen)
     return 0;
 }
 
+static void frame_end_mark_audio(void)
+{
+   audio_size = soundlen;
+}
+
 void YuiSwapBuffers(void)
 {
    int current_width  = 320;
@@ -532,7 +537,8 @@ void YuiSwapBuffers(void)
    game_width  = current_width;
    game_height = current_height;
 
-   audio_size = soundlen;
+   if (!vidsoft_frame_deferred)
+      audio_size = soundlen;
    video_cb(dispbuffer, game_width, game_height, game_width * 2);
    one_frame_rendered = true;
 }
@@ -1200,6 +1206,7 @@ void retro_reset(void)
 
 void retro_run(void)
 {
+   vidsoft_frame_end_hook = frame_end_mark_audio;
    unsigned i;
    bool fastforward = false;
    bool updated     = false;
