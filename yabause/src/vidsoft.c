@@ -191,6 +191,11 @@ PORT_SWITCH_DEF(vidsoft_t2_copy);
 // T3: 1 = the composite of a frame runs on a helper thread while the emulation goes on; the frame is handed to
 // the frontend at the next V-blank OUT (VIDSoftFrameSync). 0 = composite on the emulation thread at V-blank IN.
 PORT_SWITCH_DEF(vidsoft_t3_async);   // 2 = as 1, but the frame is handed over one frame later and nothing waits for it
+// 0 = original scroll layer loop; 1 = cheaper per-pixel work in it; 2 = 1 plus a specialised line loop for
+// the common case (Vdp2ScrollLineCN). Same output in all three.
+PORT_SWITCH_DEF(vidsoft_scroll_fast);   // 4 = 3 plus: cell rows drawn in one go with a table of finished pixel values (Vdp2ScrollLineCN)
+u32 vidsoft_scroll4_why[8]; u32 vidsoft_scroll4_stats[2];  // pixels positions covered by cell runs / table fills (statistics only)
+u32 vidsoft_scroll_stats[2];   // scroll layer lines drawn by the fast line / by the pixel loop (statistics only)
 // T4: 1 = every enabled layer is drawn by its thread whatever the thread count setting says.
 PORT_SWITCH_DEF(vidsoft_t4_layers);
 u32 vidsoft_t3_stats[3];   // frames composited in the background, sync calls that had to wait, wait loops
@@ -436,9 +441,9 @@ static INLINE void ReadVdp2ColorOffset(Vdp2 * regs, vdp2draw_struct *info, int c
 
 //////////////////////////////////////////////////////////////////////////////
 
-static INLINE int Vdp2FetchPixel(vdp2draw_struct *info, int x, int y, u32 *color, u32 *dot, u8 * ram, int charaddr, int paladdr, u8* vdp2_color_ram)
+static INLINE int Vdp2FetchPixelCN(const int colornumber, vdp2draw_struct *info, int x, int y, u32 *color, u32 *dot, u8 * ram, int charaddr, int paladdr, u8* vdp2_color_ram)
 {
-   switch(info->colornumber)
+   switch(colornumber)
    {
       case 0: // 4 BPP
          *dot = T1ReadByte(ram, ((charaddr + ((y * info->cellw) + x) / 2) & 0x7FFFF));
@@ -486,6 +491,11 @@ static INLINE int Vdp2FetchPixel(vdp2draw_struct *info, int x, int y, u32 *color
       default:
          return 0;
    }
+}
+
+static INLINE int Vdp2FetchPixel(vdp2draw_struct *info, int x, int y, u32 *color, u32 *dot, u8 * ram, int charaddr, int paladdr, u8* vdp2_color_ram)
+{
+   return Vdp2FetchPixelCN(info->colornumber, info, x, y, color, dot, ram, charaddr, paladdr, vdp2_color_ram);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -624,18 +634,13 @@ static INLINE void GeneratePlaneAddrTable(vdp2draw_struct *info, u32 *planetbl, 
 
 //////////////////////////////////////////////////////////////////////////////
 
-static INLINE void FASTCALL Vdp2MapCalcXY(vdp2draw_struct *info, int *x, int *y,
-                                 screeninfo_struct *sinfo, Vdp2* regs, u8 * ram, int bad_cycle)
+// Vdp2MapCalcXY, the part done when the dot is in another cell than the last one: pattern name lookup.
+static void Vdp2MapCellChange(vdp2draw_struct *info, int *x, int *y, screeninfo_struct *sinfo, Vdp2* regs, u8 * ram)
 {
    int planenum;
-   int flipfunction;
    const int pagesize_bits=info->pagewh_bits*2;
    const int cellwh=(2 + info->patternwh);
 
-   const int check = ((y[0] >> cellwh) << 16) | (x[0] >> cellwh);
-   //if ((x[0] >> cellwh) != sinfo->oldcellx || (y[0] >> cellwh) != sinfo->oldcelly)
-   if(check != sinfo->oldcellcheck)
-   {
       sinfo->oldcellx = x[0] >> cellwh;
       sinfo->oldcelly = y[0] >> cellwh;
 	  sinfo->oldcellcheck = (sinfo->oldcelly << 16) | sinfo->oldcellx;
@@ -662,6 +667,21 @@ static INLINE void FASTCALL Vdp2MapCalcXY(vdp2draw_struct *info, int *x, int *y,
       info->pipe[1].paladdr = info->paladdr;
       info->pipe[1].charaddr = info->charaddr;
       info->pipe[1].flipfunction = info->flipfunction;
+   }
+
+//////////////////////////////////////////////////////////////////////////////
+
+static INLINE void FASTCALL Vdp2MapCalcXY(vdp2draw_struct *info, int *x, int *y,
+                                 screeninfo_struct *sinfo, Vdp2* regs, u8 * ram, int bad_cycle)
+{
+   int flipfunction;
+   const int cellwh=(2 + info->patternwh);
+
+   const int check = ((y[0] >> cellwh) << 16) | (x[0] >> cellwh);
+   //if ((x[0] >> cellwh) != sinfo->oldcellx || (y[0] >> cellwh) != sinfo->oldcelly)
+   if(check != sinfo->oldcellcheck)
+   {
+      Vdp2MapCellChange(info, x, y, sinfo, regs, ram);
    }
 
    if (bad_cycle)
@@ -882,6 +902,8 @@ void Vdp2GetInterlaceInfo(int * start_line, int * line_increment)
 
 //////////////////////////////////////////////////////////////////////////////
 
+#include "vidsoft_scroll_fast.h"
+
 static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* regs, u8* ram, u8* color_ram, struct CellScrollData * cell_data)
 {
    int i, j;
@@ -901,7 +923,18 @@ static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* re
    u32 linescrolly_table[512] = { 0 };
    float lineszoom_table[512] = { 0 };
    int num_vertical_cell_scroll_enabled = 0;
+   // window test results that cannot change inside the layer (-1 = test each pixel), see TestBothWindow
+   int win_const = -1, ccwin_const = -1;
+   int unit_x = 0;
+   struct ScrollPixCache pixcache_store;
+   struct ScrollPixCache * pixcache = NULL;
 
+   if (vidsoft_scroll_fast >= 4)
+   {
+      pixcache = &pixcache_store;
+      pixcache->gen = 0;
+      memset(pixcache->stamp, 0, sizeof(pixcache->stamp));
+   }
    SetupScreenVars(info, &sinfo, info->PlaneAddr, regs);
 
    scrolly = info->y;
@@ -916,6 +949,13 @@ static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* re
    line_window_base[1] = linewnd1addr;
    /* color calculation window: in => no color calc, out => color calc */
    ReadWindowData(regs->WCTLD >> 8, colorcalcwindow, regs);
+   if (vidsoft_scroll_fast)
+   {
+      if ((info->wctl & 0x2a) == 0)
+         win_const = (info->wctl & 0x80) ? 0 : 1;
+      if (((regs->WCTLD >> 8) & 0x2a) == 0)
+         ccwin_const = ((regs->WCTLD >> 8) & 0x80) ? 0 : 1;
+   }
    {
 	   static int tables_initialized = 0;
 	   static int mosaic_table[16][1024];
@@ -1056,9 +1096,27 @@ static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* re
       else
          info->LoadLineParams(info, &sinfo, j, lines);
 
+      // not zoomed: x is an integer sum (the float sum below gives the same value in this range)
+      unit_x = vidsoft_scroll_fast && info->coordincx == 1.0f && info->x > -0x400000 && info->x < 0x400000;
       if (!info->enable)
          continue;
 
+      if (vidsoft_scroll_fast >= 2 && unit_x && win_const == 1 && ccwin_const >= 0 && !bad_cycle)
+      {
+         switch (info->colornumber)
+         {
+         case 0: Vdp2ScrollLineCN(0, info, &sinfo, regs, ram, color_ram, Y, linescrollx, mosaic_x, output_y, ccwin_const, pixcache); break;
+         case 1: Vdp2ScrollLineCN(1, info, &sinfo, regs, ram, color_ram, Y, linescrollx, mosaic_x, output_y, ccwin_const, pixcache); break;
+         case 2: Vdp2ScrollLineCN(2, info, &sinfo, regs, ram, color_ram, Y, linescrollx, mosaic_x, output_y, ccwin_const, pixcache); break;
+         case 3: Vdp2ScrollLineCN(3, info, &sinfo, regs, ram, color_ram, Y, linescrollx, mosaic_x, output_y, ccwin_const, pixcache); break;
+         case 4: Vdp2ScrollLineCN(4, info, &sinfo, regs, ram, color_ram, Y, linescrollx, mosaic_x, output_y, ccwin_const, pixcache); break;
+         default: break;   // no such colour depth: nothing is drawn (Vdp2FetchPixel returns 0)
+         }
+         vidsoft_scroll_stats[0]++;
+         output_y++;
+         continue;
+      }
+      vidsoft_scroll_stats[1]++;
       for (i = 0; i < vdp2width; i++)
       {
          u32 color, dot;
@@ -1068,12 +1126,15 @@ static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* re
 			int priority;
 
          // See if screen position is clipped, if it isn't, continue
-         if (!TestBothWindow(info->wctl, clip, i, j))
+         if (win_const >= 0 ? !win_const : !TestBothWindow(info->wctl, clip, i, j))
          {
             continue;
          }
 
          //x = info->x+((int)(info->coordincx*(float)((info->mosaicxmask > 1) ? (i / info->mosaicxmask * info->mosaicxmask) : i)));
+		 if (unit_x)
+			 x = info->x + mosaic_x[i];
+		 else
 		 x = info->x + mosaic_x[i]*info->coordincx;
          x &= sinfo.xmask;
 		 
@@ -1130,7 +1191,7 @@ static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* re
          {
             u8 alpha;
             /* if we're in the valid area of the color calculation window, don't do color calculation */
-            if (!TestBothWindow(regs->WCTLD >> 8, colorcalcwindow, i, j))
+            if (ccwin_const >= 0 ? !ccwin_const : !TestBothWindow(regs->WCTLD >> 8, colorcalcwindow, i, j))
                alpha = 0x3F;
             else
                alpha = GetAlpha(info, color, dot);

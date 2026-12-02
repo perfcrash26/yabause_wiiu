@@ -701,11 +701,12 @@ void TitanPutPixel(int priority, s32 x, s32 y, u32 color, int linescreen, vdp2dr
 
    {
       int pos = (y * tt_context.vdp2width) + x;
-      tt_context.vdp2framebuffer[info->titan_which_layer][pos].pixel = color;
-      tt_context.vdp2framebuffer[info->titan_which_layer][pos].priority = priority;
-      tt_context.vdp2framebuffer[info->titan_which_layer][pos].linescreen = linescreen;
-      tt_context.vdp2framebuffer[info->titan_which_layer][pos].shadow_enabled = info->titan_shadow_enabled;
-      tt_context.vdp2framebuffer[info->titan_which_layer][pos].shadow_type = info->titan_shadow_type;
+      struct PixelData * p = &tt_context.vdp2framebuffer[info->titan_which_layer][pos];
+      p->pixel = color;
+      p->priority = priority;
+      p->linescreen = linescreen;
+      p->shadow_enabled = info->titan_shadow_enabled;
+      p->shadow_type = info->titan_shadow_type;
    }
 }
 
