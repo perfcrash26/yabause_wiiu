@@ -73,6 +73,10 @@ static struct PixelData * tt_layers[2][6];
 static struct PixelData * tt_back[2];
 static u32 * tt_render_linescreen[4];
 static int tr_interlace, tr_odd_frame, tr_sprite_window, tr_simplified;
+// Compositor fast path: 1 = look only at the layers drawn this frame, one pass per pixel. 0 = original search.
+// 2 = 1 with the per-line work (row pointers, back screen colour) taken out of the pixel loop.
+PORT_SWITCH_DEF(titan_fast);
+static int tr_active[6], tr_nactive;   /* layers with something drawn, highest layer number first */
 extern int vdp2_is_odd_frame;
 
 struct
@@ -170,6 +174,64 @@ void TitanRenderLinesSimplified(pixel_t * dispbuffer, int start_line, int end_li
    sorted_layers[num_layers++] = TITAN_BACK;
 
    set_layer_y(start_line, &layer_y);
+
+   if (titan_fast >= 2)
+   {
+      const int width = tt_r->vdp2width;
+      const int num_bg = num_layers - 1;   /* the last entry is the back screen */
+
+      for (y = start_line + interlace_line; y < end_line; y += line_increment)
+      {
+         const int base = layer_y * width;
+         const struct PixelData * sprow = tt_r->vdp2framebuffer[TITAN_SPRITE] + base;
+         const struct PixelData * rows[8];
+         int prios[8];
+         const u32 backpix = TitanFixAlpha(tt_r->backscreen[y].pixel);
+         pixel_t * out = dispbuffer + (y * width);
+
+         for (j = 0; j < num_bg; j++)
+         {
+            rows[j] = tt_r->vdp2framebuffer[sorted_layers[j]] + base;
+            prios[j] = tt_r->layer_priority[sorted_layers[j]];
+         }
+
+         for (x = 0; x < width; x++)
+         {
+            const u32 sp = sprow[x].pixel;
+            const int sp_priority = sprow[x].priority;
+            u32 res = 0;
+
+            for (j = 0; ; j++)
+            {
+               if (j == num_bg)
+               {
+                  res = sp ? TitanFixAlpha(sp) : backpix;
+                  break;
+               }
+               if (sp_priority >= prios[j])
+               {
+                  if (sp)
+                  {
+                     res = TitanFixAlpha(sp);
+                     break;
+                  }
+               }
+               else
+               {
+                  const u32 bg = rows[j][x].pixel;
+                  if (bg)
+                  {
+                     res = TitanFixAlpha(bg);
+                     break;
+                  }
+               }
+            }
+            out[x] = res;
+         }
+         layer_y++;
+      }
+      return;
+   }
 
    for (y = start_line + interlace_line; y < end_line; y += line_increment)
    {
@@ -320,6 +382,8 @@ static INLINE int FASTCALL TitanTransBit(u32 pixel)
    return pixel & TITAN_TRANS_BIT;
 }
 
+static INLINE u32 TitanDigFinish(struct PixelData * pixel_stack, int y);
+
 static u32 TitanDigPixel(int pos, int y)
 {
    struct PixelData pixel_stack[2] = { 0 };
@@ -328,6 +392,40 @@ static u32 TitanDigPixel(int pos, int y)
 
    int priority;
 
+   if (titan_fast)
+   {
+      // same order as the search below: priority first (7..1), then layer number (sprite layer first)
+      const struct PixelData * top = NULL, * second = NULL;
+      int ktop = 0, ksecond = 0, n;
+
+      for (n = 0; n < tr_nactive; n++)
+      {
+         int which_layer = tr_active[n];
+         const struct PixelData * p = &tt_r->vdp2framebuffer[which_layer][pos];
+         int k;
+
+         if (p->priority == 0 || p->priority > 7)
+            continue;
+         k = (p->priority << 3) | which_layer;
+         if (k > ktop)
+         {
+            second = top; ksecond = ktop;
+            top = p; ktop = k;
+         }
+         else if (k > ksecond)
+         {
+            second = p; ksecond = k;
+         }
+      }
+      if (top)
+         pixel_stack[pixel_stack_pos++] = *top;
+      if (second)
+      {
+         pixel_stack[pixel_stack_pos++] = *second;
+         goto finished;
+      }
+   }
+   else
    //sort the pixels from highest to lowest priority
    for (priority = 7; priority > 0; priority--)
    {
@@ -349,7 +447,12 @@ static u32 TitanDigPixel(int pos, int y)
    pixel_stack[pixel_stack_pos] = tt_r->backscreen[pos];
 
 finished:
+   return TitanDigFinish(pixel_stack, y);
+}
 
+// pixel_stack: the top two pixels of a dot (or the back screen), top first
+static INLINE u32 TitanDigFinish(struct PixelData * pixel_stack, int y)
+{
    if (pixel_stack[0].linescreen)
    {
       pixel_stack[0].pixel = tt_r->blend(pixel_stack[0].pixel, tt_r->linescreen[pixel_stack[0].linescreen][y]);
@@ -585,6 +688,12 @@ void TitanPutPixel(int priority, s32 x, s32 y, u32 color, int linescreen, vdp2dr
    }
 }
 
+// Row y of a layer buffer of the frame being drawn (same place TitanPutPixel writes to).
+struct PixelData * TitanLayerRow(int layer, s32 y)
+{
+   return &tt_context.vdp2framebuffer[layer][y * tt_context.vdp2width];
+}
+
 void TitanPutHLine(int priority, s32 x, s32 y, s32 width, u32 color)
 {
    if (priority == 0) return;
@@ -612,6 +721,62 @@ void TitanRenderLines(pixel_t * dispbuffer, int start_line, int end_line)
    TitanInterlaceInfo(&interlace_line, &line_increment);
 
    set_layer_y(start_line, &layer_y);
+
+   if (titan_fast >= 2)
+   {
+      const int width = tt_r->vdp2width;
+      const int nactive = tr_nactive;
+      int n;
+
+      for (y = start_line + interlace_line; y < end_line; y += line_increment)
+      {
+         const int base = layer_y * width;
+         const struct PixelData * rows[6];
+         const struct PixelData * back = tt_r->backscreen + base;
+         pixel_t * out = dispbuffer + (y * width);
+
+         for (n = 0; n < nactive; n++)
+            rows[n] = tt_r->vdp2framebuffer[tr_active[n]] + base;
+
+         for (x = 0; x < width; x++)
+         {
+            // same choice as TitanDigPixel: priority first (7..1), then layer number (sprite layer first)
+            struct PixelData pixel_stack[2] = { 0 };
+            const struct PixelData * top = NULL, * second = NULL;
+            int ktop = 0, ksecond = 0;
+
+            for (n = 0; n < nactive; n++)
+            {
+               const struct PixelData * p = &rows[n][x];
+               int k;
+
+               if (p->priority == 0 || p->priority > 7)
+                  continue;
+               k = (p->priority << 3) | tr_active[n];
+               if (k > ktop)
+               {
+                  second = top; ksecond = ktop;
+                  top = p; ktop = k;
+               }
+               else if (k > ksecond)
+               {
+                  second = p; ksecond = k;
+               }
+            }
+            if (!top)
+               pixel_stack[0] = back[x];
+            else
+            {
+               pixel_stack[0] = *top;
+               pixel_stack[1] = second ? *second : back[x];
+            }
+            dot = TitanDigFinish(pixel_stack, y);
+            out[x] = dot ? TitanFixAlpha(dot) : 0;
+         }
+         layer_y++;
+      }
+      return;
+   }
    
    for (y = start_line + interlace_line; y < end_line; y += line_increment)
    {
@@ -734,6 +899,13 @@ static int TitanRenderDecide(void)
    tt_context.layer_priority[TITAN_NBG3] = ((Vdp2Regs->PRINB >> 8) & 0x7);
    tt_context.layer_priority[TITAN_RBG0] = (Vdp2Regs->PRIR & 0x7);
 
+   {
+      int layer;
+      tr_nactive = 0;
+      for (layer = TITAN_SPRITE; layer >= 0; layer--)
+         if (titan_layer_dirty[layer])
+            tr_active[tr_nactive++] = layer;
+   }
    tr_sprite_window = (Vdp2Regs->SPCTL & 0x10) != 0;
    tr_interlace = vdp2_interlace;
    tr_odd_frame = vdp2_is_odd_frame;

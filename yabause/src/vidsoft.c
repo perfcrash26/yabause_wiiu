@@ -919,15 +919,15 @@ static void FASTCALL Vdp2DrawScroll(vdp2draw_struct *info, Vdp2* lines, Vdp2* re
    {
 	   static int tables_initialized = 0;
 	   static int mosaic_table[16][1024];
-	   if(!tables_initialized)
+	   if(!YabFlagGet(&tables_initialized))
 	   {
-		   tables_initialized = 1;
 			for(i=0;i<16;i++)
 			{
 				int m = i+1;
 				for(j=0;j<1024;j++)
 					mosaic_table[i][j] = j/m*m;
 			}
+		   YabFlagSet(&tables_initialized, 1);   /* after the fill: another layer thread may be reading */
 	   }
 	   mosaic_x = mosaic_table[info->mosaicxmask-1];
 	   mosaic_y = mosaic_table[info->mosaicymask-1];
