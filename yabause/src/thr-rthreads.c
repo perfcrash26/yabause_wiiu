@@ -30,6 +30,7 @@
 
 struct thd_s {
 	int running;
+	int pending;	/* a wake not yet taken by YabThreadSleep: a wake sent before the sleep is not lost */
 	sthread_t *thd;
 	slock_t *mutex;
 	scond_t *cond;
@@ -98,7 +99,9 @@ void YabThreadSleep(void)
 	if (id == YAB_NUM_THREADS) return;
 
 	slock_lock(thread_handle[id].mutex);
-	scond_wait(thread_handle[id].cond, thread_handle[id].mutex);
+	while (!thread_handle[id].pending)
+		scond_wait(thread_handle[id].cond, thread_handle[id].mutex);
+	thread_handle[id].pending = 0;
 	slock_unlock(thread_handle[id].mutex);
 }
 
@@ -112,6 +115,7 @@ void YabThreadWake(unsigned int id)
 		return;  // Thread wasn't running in the first place
 
 	slock_lock(thread_handle[id].mutex);
+	thread_handle[id].pending = 1;
 	scond_signal(thread_handle[id].cond);
 	slock_unlock(thread_handle[id].mutex);
 }

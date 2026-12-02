@@ -2158,9 +2158,26 @@ void VidsoftSpriteThread(void * data)
 
 //////////////////////////////////////////////////////////////////////////////
 
+// The helper threads are started once and never end. Before the buffers they use are freed or their flags
+// are reset (video core re-init on a clock change, game unload), let them finish what they are drawing.
+static int vidsoft_threads_started = 0;
+
+static void VidsoftWaitForAllThreads(void)
+{
+   int i;
+
+   if (!vidsoft_threads_started)
+      return;
+   while (!YabFlagGet(&vidsoft_vdp1_thread_context.draw_finished)) {}
+   for (i = 0; i < 6; i++)
+      while (!YabFlagGet(&vidsoft_thread_context.draw_finished[i])) {}
+}
+
 int VIDSoftInit(void)
 {
    int i;
+
+   VidsoftWaitForAllThreads();
 
    if (TitanInit() == -1)
       return -1;
@@ -2203,6 +2220,7 @@ int VIDSoftInit(void)
    YabThreadStart(YAB_THREAD_VIDSOFT_LAYER_NBG2, VidsoftNbg2Thread, 0);
    YabThreadStart(YAB_THREAD_VIDSOFT_LAYER_NBG3, VidsoftNbg3Thread, 0);
    YabThreadStart(YAB_THREAD_VIDSOFT_LAYER_SPRITE, VidsoftSpriteThread, 0);
+   vidsoft_threads_started = 1;
 
    return 0;
 }
@@ -2331,6 +2349,8 @@ int VIDSoftSetupGL(void)
 
 void VIDSoftDeInit(void)
 {
+   VidsoftWaitForAllThreads();
+
    if (dispbuffer)
    {
       free(dispbuffer);
