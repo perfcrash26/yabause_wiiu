@@ -3358,6 +3358,8 @@ static int DrawLineCallback(int x, int y, int i, void *data, Vdp1* regs, vdp1cmd
 	return 0;
 }
 
+#include "vidsoft_vdp1_fast.h"
+
 static int DrawLine(int x1, int y1, int x2, int y2, int greedy, double linenumber, double texturestep, double xredstep, double xgreenstep, double xbluestep, Vdp1* regs, vdp1cmd_struct *cmd, u8 * ram, u8* back_framebuffer)
 {
 	DrawLineData data;
@@ -3370,6 +3372,16 @@ static int DrawLine(int x1, int y1, int x2, int y2, int greedy, double linenumbe
 	data.endcodesdetected = 0;
 	data.previousStep = 123456789;
 
+   if (vidsoft_vdp1_fast)
+   {
+      Vdp1FastLine fl;
+      if (Vdp1FastLineSetup(&fl, x1, y1, x2, y2, linenumber, texturestep, xredstep, xgreenstep, xbluestep, regs, cmd))
+      {
+         vidsoft_vdp1_stats[0]++;
+         return Vdp1FastLineRun(x1, y1, x2, y2, greedy, &fl, regs, cmd, ram, back_framebuffer);
+      }
+   }
+   vidsoft_vdp1_stats[1]++;
    return iterateOverLine(x1, y1, x2, y2, greedy, &data, DrawLineCallback, regs, cmd, ram, back_framebuffer);
 }
 
