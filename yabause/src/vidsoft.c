@@ -409,7 +409,9 @@ static INLINE int Vdp2FetchPixel(vdp2draw_struct *info, int x, int y, u32 *color
          if (!(*dot & 0x8000) && info->transparencyenable) return 0;
          else
          {
-            *color = COLSAT2YAB16(0, *dot);
+            /* 0x00BBGGRR like Vdp2ColorRamGetColor on every host: the callers convert with COLSAT2YAB32
+               (the big-endian COLSAT2YAB16 gave a pixel that was then converted a second time) */
+            *color = ((*dot & 0x1F) << 3) | ((*dot & 0x3E0) << 6) | ((*dot & 0x7C00) << 9);
             return 1;
          }
       case 4: // 32 BPP
@@ -417,7 +419,7 @@ static INLINE int Vdp2FetchPixel(vdp2draw_struct *info, int x, int y, u32 *color
          if (!(*dot & 0x80000000) && info->transparencyenable) return 0;
          else
          {
-            *color = COLSAT2YAB32(0, *dot);
+            *color = *dot & 0x00FFFFFF;
             return 1;
          }
       default:
