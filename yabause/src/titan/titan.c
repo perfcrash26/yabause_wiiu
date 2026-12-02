@@ -655,10 +655,31 @@ void TitanSetBlendingMode(int blend_mode)
    }
 }
 
+// Back screen cache: the colour each line of each buffer set was last filled with (colour + 1, 0 = unknown),
+// valid for the width in tt_back_width. A line that already holds the colour is not filled again.
+static u32 tt_back_color[2][512];
+static int tt_back_width[2];
+PORT_SWITCH_DEF(titan_back_cache);
+
 void TitanPutBackHLine(s32 y, u32 color)
 {
    struct PixelData* buffer = &tt_context.backscreen[(y * tt_context.vdp2width)];
    int i;
+
+   if (titan_back_cache && y >= 0 && y < 512 && color != 0xFFFFFFFF)
+   {
+      // lines sit at y * width in the buffer: another width moves them all
+      if (tt_back_width[tt_set] != tt_context.vdp2width)
+      {
+         memset(tt_back_color[tt_set], 0, sizeof(tt_back_color[0]));
+         tt_back_width[tt_set] = tt_context.vdp2width;
+      }
+      if (tt_back_color[tt_set][y] == color + 1)
+         return;
+      tt_back_color[tt_set][y] = color + 1;
+   }
+   else if (y >= 0 && y < 512)
+      tt_back_color[tt_set][y] = 0;
 
    for (i = 0; i < tt_context.vdp2width; i++)
       buffer[i].pixel = color;
