@@ -25,6 +25,7 @@
 
 
 #include <stdlib.h>
+#include <string.h>
 #include "vdp1.h"
 #include "debug.h"
 #include "scu.h"
@@ -65,6 +66,7 @@ u32 FASTCALL Vdp1RamReadLong(u32 addr) {
 
 void FASTCALL Vdp1RamWriteByte(u32 addr, u8 val) {
    addr &= 0x7FFFF;
+   Vdp1TrackWrite(addr, 1);
    T1WriteByte(Vdp1Ram, addr, val);
 }
 
@@ -72,6 +74,7 @@ void FASTCALL Vdp1RamWriteByte(u32 addr, u8 val) {
 
 void FASTCALL Vdp1RamWriteWord(u32 addr, u16 val) {
    addr &= 0x7FFFF;
+   Vdp1TrackWrite(addr, 2);
    T1WriteWord(Vdp1Ram, addr, val);
 }
 
@@ -79,6 +82,7 @@ void FASTCALL Vdp1RamWriteWord(u32 addr, u16 val) {
 
 void FASTCALL Vdp1RamWriteLong(u32 addr, u32 val) {
    addr &= 0x7FFFF;
+   Vdp1TrackWrite(addr, 4);
    T1WriteLong(Vdp1Ram, addr, val);
 }
 
@@ -245,6 +249,7 @@ int Vdp1Init(void) {
 
    if ((Vdp1Ram = T1MemoryInit(0x80000)) == NULL)
       return -1;
+   Vdp1RamDirtyAll();
 
    // Allocate enough memory for two frames
    if ((Vdp1FrameBuffer = T1MemoryInit(0x80000)) == NULL)
@@ -327,6 +332,7 @@ void VideoDeInit(void) {
 //////////////////////////////////////////////////////////////////////////////
 
 void Vdp1Reset(void) {
+   Vdp1RamDirtyAll();
    Vdp1Regs->PTMR = 0;
    Vdp1Regs->MODR = 0x1000; // VDP1 Version 1
    VIDCore->Vdp1Reset();
@@ -716,6 +722,7 @@ int Vdp1LoadState(const void * stream, UNUSED int version, int size)
 
    // Read VDP1 ram
    MemStateRead((void *)Vdp1Ram, 0x80000, 1, stream);
+   Vdp1RamDirtyAll();
 
 #ifdef IMPROVED_SAVESTATES
    MemStateRead((void *)back_framebuffer, 0x40000, 1, stream);

@@ -27,6 +27,7 @@
 
 extern u8 * Vdp2Ram;
 extern u8 * Vdp2ColorRam;
+#include "vidsoft_track.h"
 
 u8 FASTCALL     Vdp2RamReadByte(u32);
 u16 FASTCALL    Vdp2RamReadWord(u32);

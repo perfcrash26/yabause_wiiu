@@ -23,6 +23,7 @@
 */
 
 #include <stdlib.h>
+#include <string.h>
 #include "vdp2.h"
 #include "debug.h"
 #include "peripheral.h"
@@ -74,6 +75,7 @@ u32 FASTCALL Vdp2RamReadLong(u32 addr) {
 
 void FASTCALL Vdp2RamWriteByte(u32 addr, u8 val) {
    addr &= 0x7FFFF;
+   Vdp2TrackWrite(addr, 1);
    T1WriteByte(Vdp2Ram, addr, val);
 }
 
@@ -81,6 +83,7 @@ void FASTCALL Vdp2RamWriteByte(u32 addr, u8 val) {
 
 void FASTCALL Vdp2RamWriteWord(u32 addr, u16 val) {
    addr &= 0x7FFFF;
+   Vdp2TrackWrite(addr, 2);
    T1WriteWord(Vdp2Ram, addr, val);
 }
 
@@ -88,6 +91,7 @@ void FASTCALL Vdp2RamWriteWord(u32 addr, u16 val) {
 
 void FASTCALL Vdp2RamWriteLong(u32 addr, u32 val) {
    addr &= 0x7FFFF;
+   Vdp2TrackWrite(addr, 4);
    T1WriteLong(Vdp2Ram, addr, val);
 }
 
@@ -116,6 +120,7 @@ u32 FASTCALL Vdp2ColorRamReadLong(u32 addr) {
 
 void FASTCALL Vdp2ColorRamWriteByte(u32 addr, u8 val) {
    addr &= 0xFFF;
+   Vdp2TrackColorWrite();
    T2WriteByte(Vdp2ColorRam, addr, val);
 }
 
@@ -123,6 +128,7 @@ void FASTCALL Vdp2ColorRamWriteByte(u32 addr, u8 val) {
 
 void FASTCALL Vdp2ColorRamWriteWord(u32 addr, u16 val) {
    addr &= 0xFFF;
+   Vdp2TrackColorWrite();
    T2WriteWord(Vdp2ColorRam, addr, val);
 //   if (Vdp2Internal.ColorMode == 0)
 //      T1WriteWord(Vdp2ColorRam, addr + 0x800, val);
@@ -132,6 +138,7 @@ void FASTCALL Vdp2ColorRamWriteWord(u32 addr, u16 val) {
 
 void FASTCALL Vdp2ColorRamWriteLong(u32 addr, u32 val) {
    addr &= 0xFFF;
+   Vdp2TrackColorWrite();
    T2WriteLong(Vdp2ColorRam, addr, val);
 }
 
@@ -218,6 +225,7 @@ int Vdp2Init(void) {
 
    if ((Vdp2ColorRam = T2MemoryInit(0x1000)) == NULL)
       return -1;
+   Vdp2RamDirtyAll();
 
    Vdp2Reset();
    return 0;
@@ -242,6 +250,7 @@ void Vdp2DeInit(void) {
 //////////////////////////////////////////////////////////////////////////////
 
 void Vdp2Reset(void) {
+   Vdp2RamDirtyAll();
    Vdp2Regs->TVMD = 0x0000;
    Vdp2Regs->EXTEN = 0x0000;
    Vdp2Regs->TVSTAT = Vdp2Regs->TVSTAT & 0x1;
@@ -1138,6 +1147,7 @@ int Vdp2LoadState(const void * stream, UNUSED int version, int size)
 
    // Read CRAM
    MemStateRead((void *)Vdp2ColorRam, 0x1000, 1, stream);
+   Vdp2RamDirtyAll();
 
    // Read internal variables
    MemStateRead((void *)&Vdp2Internal, sizeof(Vdp2Internal_struct), 1, stream);

@@ -176,9 +176,48 @@ struct VidsoftVdp1ThreadContext
    Vdp1 regs;
    u8 ram[0x80000];
    u8 back_framebuffer[0x40000];
+   u8 * back_fb;   // where the thread draws: back_framebuffer (a copy), or the real back framebuffer
 }vidsoft_vdp1_thread_context;
 
 int vidsoft_vdp1_thread_enabled = 0;
+
+// Snapshots for the render threads. 0: full copies every frame (original). 1: copy only the 4 KB pages of VDP1 / VDP2
+// RAM written since the last snapshot, and let the VDP1 thread draw straight into the back framebuffer (everything
+// on the emulation thread that reads or swaps it waits for the thread first). 2: as 1, then compare with the source.
+#ifdef OPTIMIZED_DMA
+#error "OPTIMIZED_DMA (scu.c) writes VDP RAM directly: mark Vdp1RamDirty / Vdp2RamDirty there first"
+#endif
+PORT_SWITCH_DEF(vidsoft_t2_copy);
+u32 vidsoft_t2_stats[4];   // pages copied: VDP2 RAM, VDP1 RAM; snapshots taken (VDP2); verify mismatches
+
+static void VidsoftSnapshotRam(u8 * dst, const u8 * src, u8 * dirty, int which)
+{
+   int i, j;
+
+   if (!vidsoft_t2_copy)
+   {
+      memcpy(dst, src, 0x80000);
+      memset(dirty, 0, 0x80);
+      vidsoft_t2_stats[which] += 0x80;
+      return;
+   }
+   for (i = 0; i < 0x80; i = j)
+   {
+      j = i + 1;
+      if (!dirty[i])
+         continue;
+      while (j < 0x80 && dirty[j])
+         j++;
+      memcpy(dst + (i << 12), src + (i << 12), (size_t)(j - i) << 12);
+      memset(dirty + i, 0, j - i);
+      vidsoft_t2_stats[which] += j - i;
+   }
+   if (vidsoft_t2_copy == 2 && memcmp(dst, src, 0x80000))
+   {
+      vidsoft_t2_stats[3]++;
+      memcpy(dst, src, 0x80000);
+   }
+}
 
 typedef struct { s16 x; s16 y; } vdp1vertex;
 
@@ -2127,8 +2166,9 @@ void VidsoftVdp1Thread(void* data)
       if (YabFlagGet(&vidsoft_vdp1_thread_context.need_draw))
       {
          YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 0);
-         Vdp1DrawCommands(vidsoft_vdp1_thread_context.ram, &vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_framebuffer);
-         memcpy(vdp1backframebuffer, vidsoft_vdp1_thread_context.back_framebuffer, 0x40000);
+         Vdp1DrawCommands(vidsoft_vdp1_thread_context.ram, &vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_fb);
+         if (vidsoft_vdp1_thread_context.back_fb == vidsoft_vdp1_thread_context.back_framebuffer)
+            memcpy(vdp1backframebuffer, vidsoft_vdp1_thread_context.back_framebuffer, 0x40000);
          YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 1);
       }
 
@@ -2472,11 +2512,17 @@ void VIDSoftVdp1DrawStart()
       VidsoftWaitForVdp1Thread();
 
       //take a snapshot of the vdp1 state, to be used by the thread
-      memcpy(vidsoft_vdp1_thread_context.ram, Vdp1Ram, 0x80000);
+      VidsoftSnapshotRam(vidsoft_vdp1_thread_context.ram, Vdp1Ram, Vdp1RamDirty, 1);
       memcpy(&vidsoft_vdp1_thread_context.regs, Vdp1Regs, sizeof(Vdp1));
-      memcpy(vidsoft_vdp1_thread_context.back_framebuffer, vdp1backframebuffer, 0x40000);
+      if (vidsoft_t2_copy)
+         vidsoft_vdp1_thread_context.back_fb = vdp1backframebuffer;
+      else
+      {
+         memcpy(vidsoft_vdp1_thread_context.back_framebuffer, vdp1backframebuffer, 0x40000);
+         vidsoft_vdp1_thread_context.back_fb = vidsoft_vdp1_thread_context.back_framebuffer;
+      }
 
-      VIDSoftVdp1DrawStartBody(&vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_framebuffer);
+      VIDSoftVdp1DrawStartBody(&vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_fb);
 
       //start thread
       YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 0);
@@ -4048,8 +4094,15 @@ void VIDSoftVdp2DrawScreens(void)
    {
       memcpy(vidsoft_thread_context.lines, Vdp2Lines, sizeof(Vdp2) * 270);
       memcpy(&vidsoft_thread_context.regs, Vdp2Regs, sizeof(Vdp2));
-      memcpy(vidsoft_thread_context.ram, Vdp2Ram, 0x80000);
-      memcpy(vidsoft_thread_context.color_ram, Vdp2ColorRam, 0x1000);
+      VidsoftSnapshotRam(vidsoft_thread_context.ram, Vdp2Ram, Vdp2RamDirty, 0);
+      vidsoft_t2_stats[2]++;
+      if (Vdp2ColorRamDirty || !vidsoft_t2_copy)
+      {
+         memcpy(vidsoft_thread_context.color_ram, Vdp2ColorRam, 0x1000);
+         Vdp2ColorRamDirty = 0;
+      }
+      else if (vidsoft_t2_copy == 2 && memcmp(vidsoft_thread_context.color_ram, Vdp2ColorRam, 0x1000))
+         vidsoft_t2_stats[3]++;
       memcpy(vidsoft_thread_context.cell_scroll_data, cell_scroll_data, sizeof(struct CellScrollData) * 270);
    }
 
