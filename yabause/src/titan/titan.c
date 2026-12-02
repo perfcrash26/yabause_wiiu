@@ -219,11 +219,11 @@ void FUNC_NAME(void* data) \
 { \
    for (;;) \
    { \
-      if (priority_thread_context.need_draw[THREAD_NUMBER]) \
+      if (YabFlagGet(&priority_thread_context.need_draw[THREAD_NUMBER])) \
       { \
-         priority_thread_context.need_draw[THREAD_NUMBER] = 0; \
+         YabFlagSet(&priority_thread_context.need_draw[THREAD_NUMBER], 0); \
          TitanRenderSimplifiedCheck(priority_thread_context.dispbuffer, priority_thread_context.lines[THREAD_NUMBER].start, priority_thread_context.lines[THREAD_NUMBER].end, priority_thread_context.use_simplified); \
-         priority_thread_context.draw_finished[THREAD_NUMBER] = 1; \
+         YabFlagSet(&priority_thread_context.draw_finished[THREAD_NUMBER], 1); \
       } \
       YabThreadSleep(); \
    } \
@@ -406,8 +406,8 @@ int TitanInit()
 
       for (i = 0; i < 5; i++)
       {
-         priority_thread_context.draw_finished[i] = 1;
-         priority_thread_context.need_draw[i] = 0;
+         YabFlagSet(&priority_thread_context.draw_finished[i], 1);
+         YabFlagSet(&priority_thread_context.need_draw[i], 0);
       }
 
       YabThreadStart(YAB_THREAD_VIDSOFT_PRIORITY_0, VidsoftPriorityThread0, NULL);
@@ -581,8 +581,8 @@ void VIDSoftSetNumPriorityThreads(int num)
 
 void TitanStartPriorityThread(int which)
 {
-   priority_thread_context.need_draw[which] = 1;
-   priority_thread_context.draw_finished[which] = 0;
+   YabFlagSet(&priority_thread_context.draw_finished[which], 0);
+   YabFlagSet(&priority_thread_context.need_draw[which], 1);
    YabThreadWake(YAB_THREAD_VIDSOFT_PRIORITY_0 + which);
 }
 

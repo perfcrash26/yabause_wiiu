@@ -2083,11 +2083,11 @@ void NAME(void * data) \
 { \
    for (;;) \
    { \
-      if (vidsoft_thread_context.need_draw[LAYER]) \
+      if (YabFlagGet(&vidsoft_thread_context.need_draw[LAYER])) \
       { \
-         vidsoft_thread_context.need_draw[LAYER] = 0; \
+         YabFlagSet(&vidsoft_thread_context.need_draw[LAYER], 0); \
          FUNC(vidsoft_thread_context.lines, &vidsoft_thread_context.regs, vidsoft_thread_context.ram, vidsoft_thread_context.color_ram, vidsoft_thread_context.cell_scroll_data); \
-         vidsoft_thread_context.draw_finished[LAYER] = 1; \
+         YabFlagSet(&vidsoft_thread_context.draw_finished[LAYER], 1); \
       } \
       YabThreadSleep(); \
    } \
@@ -2112,12 +2112,12 @@ void VidsoftVdp1Thread(void* data)
 {
    for (;;)
    {
-      if (vidsoft_vdp1_thread_context.need_draw)
+      if (YabFlagGet(&vidsoft_vdp1_thread_context.need_draw))
       {
-         vidsoft_vdp1_thread_context.need_draw = 0;
+         YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 0);
          Vdp1DrawCommands(vidsoft_vdp1_thread_context.ram, &vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_framebuffer);
          memcpy(vdp1backframebuffer, vidsoft_vdp1_thread_context.back_framebuffer, 0x40000);
-         vidsoft_vdp1_thread_context.draw_finished = 1;
+         YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 1);
       }
 
       YabThreadSleep();
@@ -2130,7 +2130,7 @@ void VidsoftWaitForVdp1Thread()
 {
    if (vidsoft_vdp1_thread_enabled)
    {
-      while (!vidsoft_vdp1_thread_context.draw_finished){}
+      while (!YabFlagGet(&vidsoft_vdp1_thread_context.draw_finished)) {}
    }
 }
 
@@ -2146,11 +2146,11 @@ void VidsoftSpriteThread(void * data)
 {
    for (;;)
    {
-      if (vidsoft_thread_context.need_draw[TITAN_SPRITE])
+      if (YabFlagGet(&vidsoft_thread_context.need_draw[TITAN_SPRITE]))
       {
-         vidsoft_thread_context.need_draw[TITAN_SPRITE] = 0;
+         YabFlagSet(&vidsoft_thread_context.need_draw[TITAN_SPRITE], 0);
          VidsoftDrawSprite(&vidsoft_thread_context.regs, sprite_window_mask, vdp1frontframebuffer, vidsoft_thread_context.ram, Vdp1Regs,vidsoft_thread_context.lines, vidsoft_thread_context.color_ram);
-         vidsoft_thread_context.draw_finished[TITAN_SPRITE] = 1;
+         YabFlagSet(&vidsoft_thread_context.draw_finished[TITAN_SPRITE], 1);
       }
       YabThreadSleep();
    }
@@ -2189,12 +2189,12 @@ int VIDSoftInit(void)
 
    for (i = 0; i < 6; i++)
    {
-      vidsoft_thread_context.draw_finished[i] = 1;
-      vidsoft_thread_context.need_draw[i] = 0;
+      YabFlagSet(&vidsoft_thread_context.draw_finished[i], 1);
+      YabFlagSet(&vidsoft_thread_context.need_draw[i], 0);
    }
 
-   vidsoft_vdp1_thread_context.need_draw = 0;
-   vidsoft_vdp1_thread_context.draw_finished = 1;
+   YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 0);
+   YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 1);
    YabThreadStart(YAB_THREAD_VIDSOFT_VDP1, VidsoftVdp1Thread, 0);
 
    YabThreadStart(YAB_THREAD_VIDSOFT_LAYER_RBG0, VidsoftRbg0Thread, 0);
@@ -2446,8 +2446,8 @@ void VIDSoftVdp1DrawStart()
       VIDSoftVdp1DrawStartBody(&vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_framebuffer);
 
       //start thread
-      vidsoft_vdp1_thread_context.draw_finished = 0;
-      vidsoft_vdp1_thread_context.need_draw = 1;
+      YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 0);
+      YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 1);
       YabThreadWake(YAB_THREAD_VIDSOFT_VDP1);
 
       Vdp1FakeDrawCommands(Vdp1Ram, Vdp1Regs);
@@ -3898,12 +3898,12 @@ void VIDSoftVdp2DrawEnd(void)
 {
    if (vidsoft_num_layer_threads > 0)
    {
-      while (!vidsoft_thread_context.draw_finished[TITAN_NBG0]){}
-      while (!vidsoft_thread_context.draw_finished[TITAN_NBG1]){}
-      while (!vidsoft_thread_context.draw_finished[TITAN_NBG2]){}
-      while (!vidsoft_thread_context.draw_finished[TITAN_NBG3]){}
-      while (!vidsoft_thread_context.draw_finished[TITAN_RBG0]){}
-      while (!vidsoft_thread_context.draw_finished[TITAN_SPRITE]){}
+      while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_NBG0])) {}
+      while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_NBG1])) {}
+      while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_NBG2])) {}
+      while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_NBG3])) {}
+      while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_RBG0])) {}
+      while (!YabFlagGet(&vidsoft_thread_context.draw_finished[TITAN_SPRITE])) {}
    }
 
    TitanRender(dispbuffer);
@@ -3937,8 +3937,9 @@ void VidsoftStartLayerThread(int * layer_priority, int * draw_priority_0, int * 
    {
       if (*num_threads_dispatched < vidsoft_num_layer_threads)
       {
-         vidsoft_thread_context.need_draw[which_layer] = 1;
-         vidsoft_thread_context.draw_finished[which_layer] = 0;
+         /* finished flag first: a worker that sees need_draw may finish before the next store here */
+         YabFlagSet(&vidsoft_thread_context.draw_finished[which_layer], 0);
+         YabFlagSet(&vidsoft_thread_context.need_draw[which_layer], 1);
          YabThreadWake(YAB_THREAD_VIDSOFT_LAYER_NBG3 + which_layer);
          *num_threads_dispatched = *num_threads_dispatched + 1;
       }
@@ -4015,8 +4016,8 @@ void VIDSoftVdp2DrawScreens(void)
    //draw vdp2 sprite layer on a thread if sprite window is not enabled
    if (CanUseSpriteThread() && vidsoft_num_layer_threads > 0)
    {
-      vidsoft_thread_context.need_draw[TITAN_SPRITE] = 1;
-      vidsoft_thread_context.draw_finished[TITAN_SPRITE] = 0;
+      YabFlagSet(&vidsoft_thread_context.draw_finished[TITAN_SPRITE], 0);
+      YabFlagSet(&vidsoft_thread_context.need_draw[TITAN_SPRITE], 1);
       YabThreadWake(YAB_THREAD_VIDSOFT_LAYER_SPRITE);
       num_threads_dispatched++;
    }

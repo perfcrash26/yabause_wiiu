@@ -80,4 +80,16 @@ void YabThreadWake(unsigned int id);
 
 ///////////////////////////////////////////////////////////////////////////
 
+
+// Flags shared between the emulation thread and a helper thread (need_draw, draw_finished).
+// Sequentially consistent atomics: what the helper wrote before setting a flag is visible to the thread
+// that sees the flag, also on hosts with weak memory ordering (PowerPC).
+#if defined(__GNUC__)
+#define YabFlagSet(p, v) __atomic_store_n((p), (v), __ATOMIC_SEQ_CST)
+#define YabFlagGet(p) __atomic_load_n((p), __ATOMIC_SEQ_CST)
+#else
+#define YabFlagSet(p, v) (*(p) = (v))
+#define YabFlagGet(p) (*(p))
+#endif
+
 #endif  // THREADS_H
