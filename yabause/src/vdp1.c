@@ -469,7 +469,7 @@ void FASTCALL Sh2Vdp1WriteLong(SH2_struct *sh, u32 addr, UNUSED u32 val) {
 
 void Vdp1DrawCommands(u8 * ram, Vdp1 * regs, u8* back_framebuffer)
 {
-   u16 command = T1ReadWord(ram, regs->addr);
+   u16 command = V1ReadWord(ram, regs->addr);
    u32 commandCounter = 0;
    u32 returnAddr = 0xffffffff;
 
@@ -524,13 +524,13 @@ void Vdp1DrawCommands(u8 * ram, Vdp1 * regs, u8* back_framebuffer)
          regs->addr += 0x20;
          break;
       case 1: // ASSIGN, jump to CMDLINK
-         regs->addr = T1ReadWord(ram, regs->addr + 2) * 8;
+         regs->addr = V1ReadWord(ram, regs->addr + 2) * 8;
          break;
       case 2: // CALL, call a subroutine
          if (returnAddr == 0xFFFFFFFF)
             returnAddr = regs->addr + 0x20;
 
-         regs->addr = T1ReadWord(ram, regs->addr + 2) * 8;
+         regs->addr = V1ReadWord(ram, regs->addr + 2) * 8;
          break;
       case 3: // RETURN, return from subroutine
          if (returnAddr != 0xFFFFFFFF) {
@@ -542,7 +542,7 @@ void Vdp1DrawCommands(u8 * ram, Vdp1 * regs, u8* back_framebuffer)
          break;
       }
 
-      command = T1ReadWord(ram, regs->addr);
+      command = V1ReadWord(ram, regs->addr);
       commandCounter++;
    }
 }
@@ -550,7 +550,7 @@ void Vdp1DrawCommands(u8 * ram, Vdp1 * regs, u8* back_framebuffer)
 //ensure that registers are set correctly 
 void Vdp1FakeDrawCommands(u8 * ram, Vdp1 * regs)
 {
-   u16 command = T1ReadWord(ram, regs->addr);
+   u16 command = V1ReadWord(ram, regs->addr);
    u32 commandCounter = 0;
    u32 returnAddr = 0xffffffff;
 
@@ -594,13 +594,13 @@ void Vdp1FakeDrawCommands(u8 * ram, Vdp1 * regs)
          regs->addr += 0x20;
          break;
       case 1: // ASSIGN, jump to CMDLINK
-         regs->addr = T1ReadWord(ram, regs->addr + 2) * 8;
+         regs->addr = V1ReadWord(ram, regs->addr + 2) * 8;
          break;
       case 2: // CALL, call a subroutine
          if (returnAddr == 0xFFFFFFFF)
             returnAddr = regs->addr + 0x20;
 
-         regs->addr = T1ReadWord(ram, regs->addr + 2) * 8;
+         regs->addr = V1ReadWord(ram, regs->addr + 2) * 8;
          break;
       case 3: // RETURN, return from subroutine
          if (returnAddr != 0xFFFFFFFF) {
@@ -612,7 +612,7 @@ void Vdp1FakeDrawCommands(u8 * ram, Vdp1 * regs)
          break;
       }
 
-      command = T1ReadWord(ram, regs->addr);
+      command = V1ReadWord(ram, regs->addr);
       commandCounter++;
    }
 }
@@ -664,21 +664,21 @@ void Vdp1NoDraw(void) {
 //////////////////////////////////////////////////////////////////////////////
 
 void FASTCALL Vdp1ReadCommand(vdp1cmd_struct *cmd, u32 addr, u8* ram) {
-   cmd->CMDCTRL = T1ReadWord(ram, addr);
-   cmd->CMDLINK = T1ReadWord(ram, addr + 0x2);
-   cmd->CMDPMOD = T1ReadWord(ram, addr + 0x4);
-   cmd->CMDCOLR = T1ReadWord(ram, addr + 0x6);
-   cmd->CMDSRCA = T1ReadWord(ram, addr + 0x8);
-   cmd->CMDSIZE = T1ReadWord(ram, addr + 0xA);
-   cmd->CMDXA = T1ReadWord(ram, addr + 0xC);
-   cmd->CMDYA = T1ReadWord(ram, addr + 0xE);
-   cmd->CMDXB = T1ReadWord(ram, addr + 0x10);
-   cmd->CMDYB = T1ReadWord(ram, addr + 0x12);
-   cmd->CMDXC = T1ReadWord(ram, addr + 0x14);
-   cmd->CMDYC = T1ReadWord(ram, addr + 0x16);
-   cmd->CMDXD = T1ReadWord(ram, addr + 0x18);
-   cmd->CMDYD = T1ReadWord(ram, addr + 0x1A);
-   cmd->CMDGRDA = T1ReadWord(ram, addr + 0x1C);
+   cmd->CMDCTRL = V1ReadWord(ram, addr);
+   cmd->CMDLINK = V1ReadWord(ram, addr + 0x2);
+   cmd->CMDPMOD = V1ReadWord(ram, addr + 0x4);
+   cmd->CMDCOLR = V1ReadWord(ram, addr + 0x6);
+   cmd->CMDSRCA = V1ReadWord(ram, addr + 0x8);
+   cmd->CMDSIZE = V1ReadWord(ram, addr + 0xA);
+   cmd->CMDXA = V1ReadWord(ram, addr + 0xC);
+   cmd->CMDYA = V1ReadWord(ram, addr + 0xE);
+   cmd->CMDXB = V1ReadWord(ram, addr + 0x10);
+   cmd->CMDYB = V1ReadWord(ram, addr + 0x12);
+   cmd->CMDXC = V1ReadWord(ram, addr + 0x14);
+   cmd->CMDYC = V1ReadWord(ram, addr + 0x16);
+   cmd->CMDXD = V1ReadWord(ram, addr + 0x18);
+   cmd->CMDYD = V1ReadWord(ram, addr + 0x1A);
+   cmd->CMDGRDA = V1ReadWord(ram, addr + 0x1C);
 }
 
 //////////////////////////////////////////////////////////////////////////////

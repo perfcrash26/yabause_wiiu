@@ -177,9 +177,29 @@ struct VidsoftVdp1ThreadContext
    u8 ram[0x80000];
    u8 back_framebuffer[0x40000];
    u8 * back_fb;   // where the thread draws: back_framebuffer (a copy), or the real back framebuffer
+   // second VDP1 thread (vidsoft_vdp1_split): same command list and frame buffer, its own registers
+   Vdp1 regs_b;
+   volatile int draw_finished_b;
+   volatile int need_draw_b;
+   int split;      // this draw runs on both threads
+   Vdp1 regs_start;                // split=2: registers and frame buffer as they were before the draw
+   u8 check_fb[0x40000];
 }vidsoft_vdp1_thread_context;
 
 int vidsoft_vdp1_thread_enabled = 0;
+// VDP1 on two threads: each runs the whole command list but only draws its range of frame buffer rows.
+// 0 = one thread, 1 = two threads, 2 = two threads, then the draw is repeated on one thread and compared.
+PORT_SWITCH_DEF(vidsoft_vdp1_split);
+// draws, microseconds thread A (sum, max), thread B (sum, max), check mismatches (frame buffer, registers)
+u32 vidsoft_vdp1_split_stats[7];
+// thread B is recognised by its register copy (every VDP1 draw function gets `regs`); frame buffer rows outside
+// [v1_row_lo, v1_row_hi) belong to the other thread
+static const Vdp1 * v1_regs_b = NULL;
+static int v1_row_lo[2] = { 0, 0 }, v1_row_hi[2] = { 0x7FFFFFFF, 0x7FFFFFFF };
+// the split row follows the load: after each draw it moves a little towards the half that took longer
+static int v1_mid = 0, v1_mid_rows = 0;
+static volatile u32 v1_dt_b;
+#define V1T(r) ((const Vdp1 *)(r) == v1_regs_b)
 
 // Snapshots for the render threads. 0: full copies every frame (original). 1: copy only the 4 KB pages of VDP1 / VDP2
 // RAM written since the last snapshot, and let the VDP1 thread draw straight into the back framebuffer (everything
@@ -2252,17 +2272,82 @@ void VIDSoftSetNumLayerThreads(int num)
 
 //////////////////////////////////////////////////////////////////////////////
 
+#include "vidsoft_vdp1_reuse.h"
+
 void VidsoftVdp1Thread(void* data)
 {
    for (;;)
    {
       if (YabFlagGet(&vidsoft_vdp1_thread_context.need_draw))
       {
+         u32 t0 = v1_now_us(), dt;
          YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 0);
+         if (v1r_copy_from)
+         {
+            // a repeat of the last draw: its picture is in the front buffer
+            memcpy(vidsoft_vdp1_thread_context.back_fb, v1r_copy_from, 0x40000);
+            YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 1);
+            YabThreadSleep();
+            continue;
+         }
          Vdp1DrawCommands(vidsoft_vdp1_thread_context.ram, &vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_fb);
+         dt = v1_now_us() - t0;
+         vidsoft_vdp1_split_stats[0]++;
+         vidsoft_vdp1_split_stats[1] += dt;
+         if (dt > vidsoft_vdp1_split_stats[2]) vidsoft_vdp1_split_stats[2] = dt;
+         if (vidsoft_vdp1_thread_context.split)
+         {
+            // the other half must be in before the buffer is copied, checked or handed over
+            while (!YabFlagGet(&vidsoft_vdp1_thread_context.draw_finished_b))
+               YabThreadYield();
+            // balance: give rows to the half that finished sooner (this thread draws the rows above v1_mid)
+            {
+               u32 db = v1_dt_b, step = v1_mid_rows / 16 ? v1_mid_rows / 16 : 1;
+               if (db > dt + dt / 8 + 100 && v1_mid + (int)step <= v1_mid_rows - v1_mid_rows / 8)
+                  v1_mid += step;
+               else if (dt > db + db / 8 + 100 && v1_mid - (int)step >= v1_mid_rows / 8)
+                  v1_mid -= step;
+            }
+            if (vidsoft_vdp1_split == 2)
+            {
+               // the same draw on one thread into a copy of the frame buffer as it was
+               Vdp1 r = vidsoft_vdp1_thread_context.regs_start;
+               v1_row_lo[0] = 0;
+               v1_row_hi[0] = 0x7FFFFFFF;
+               Vdp1DrawCommands(vidsoft_vdp1_thread_context.ram, &r, vidsoft_vdp1_thread_context.check_fb);
+               if (memcmp(vidsoft_vdp1_thread_context.check_fb, vidsoft_vdp1_thread_context.back_fb, 0x40000))
+                  vidsoft_vdp1_split_stats[5]++;
+               if (memcmp(&r, &vidsoft_vdp1_thread_context.regs, sizeof(Vdp1)))
+                  vidsoft_vdp1_split_stats[6]++;
+            }
+         }
+         if (v1r_verify_with && memcmp(vidsoft_vdp1_thread_context.back_fb, v1r_verify_with, 0x40000))
+            vidsoft_vdp1_reuse_stats[2]++;
          if (vidsoft_vdp1_thread_context.back_fb == vidsoft_vdp1_thread_context.back_framebuffer)
             memcpy(vdp1backframebuffer, vidsoft_vdp1_thread_context.back_framebuffer, 0x40000);
          YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 1);
+      }
+
+      YabThreadSleep();
+   }
+}
+
+// second VDP1 thread: the same command list with its own registers and draw state, the lower rows
+void VidsoftVdp1ThreadB(void* data)
+{
+   (void)data;
+   for (;;)
+   {
+      if (YabFlagGet(&vidsoft_vdp1_thread_context.need_draw_b))
+      {
+         u32 t0 = v1_now_us(), dt;
+         YabFlagSet(&vidsoft_vdp1_thread_context.need_draw_b, 0);
+         Vdp1DrawCommands(vidsoft_vdp1_thread_context.ram, &vidsoft_vdp1_thread_context.regs_b, vidsoft_vdp1_thread_context.back_fb);
+         dt = v1_now_us() - t0;
+         v1_dt_b = dt;
+         vidsoft_vdp1_split_stats[3] += dt;
+         if (dt > vidsoft_vdp1_split_stats[4]) vidsoft_vdp1_split_stats[4] = dt;
+         YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished_b, 1);
       }
 
       YabThreadSleep();
@@ -2276,6 +2361,7 @@ void VidsoftWaitForVdp1Thread()
    if (vidsoft_vdp1_thread_enabled)
    {
       while (!YabFlagGet(&vidsoft_vdp1_thread_context.draw_finished)) {}
+      while (!YabFlagGet(&vidsoft_vdp1_thread_context.draw_finished_b)) {}
    }
 }
 
@@ -2320,6 +2406,7 @@ static void VidsoftWaitForAllThreads(void)
    if (!vidsoft_threads_started)
       return;
    while (!YabFlagGet(&vidsoft_vdp1_thread_context.draw_finished)) {}
+   while (!YabFlagGet(&vidsoft_vdp1_thread_context.draw_finished_b)) {}
    for (i = 0; i < 6; i++)
       while (!YabFlagGet(&vidsoft_thread_context.draw_finished[i])) {}
 }
@@ -2364,6 +2451,9 @@ int VIDSoftInit(void)
    YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 0);
    YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 1);
    YabThreadStart(YAB_THREAD_VIDSOFT_VDP1, VidsoftVdp1Thread, 0);
+   YabFlagSet(&vidsoft_vdp1_thread_context.need_draw_b, 0);
+   YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished_b, 1);
+   YabThreadStart(YAB_THREAD_VIDSOFT_VDP1_B, VidsoftVdp1ThreadB, 0);   // right after the first: the other render core on the Wii U
 
    YabThreadStart(YAB_THREAD_VIDSOFT_LAYER_RBG0, VidsoftRbg0Thread, 0);
    YabThreadStart(YAB_THREAD_VIDSOFT_LAYER_NBG0, VidsoftNbg0Thread, 0);
@@ -2609,6 +2699,82 @@ void VIDSoftVdp1DrawStart()
    {
       VidsoftWaitForVdp1Thread();
 
+      vidsoft_vdp1_reuse_stats[0]++;
+      v1r_copy_from = NULL;
+      v1r_verify_with = NULL;
+      if (vidsoft_vdp1_reuse && vidsoft_t2_copy && vidsoft_vdp1_split != 2 && !(Vdp1Regs->TVMR & 1))
+      {
+         int i, cand, ram_same = 1;
+         for (i = 0; i < 0x80; i++)
+            if (Vdp1RamDirty[i])
+            {
+               if (memcmp(vidsoft_vdp1_thread_context.ram + (i << 12), Vdp1Ram + (i << 12), 0x1000))
+               {
+                  // a page the last draw did not read cannot change this one: it reads the same pages
+                  if (Vdp1ReadPage[i])
+                     ram_same = 0;      // stays flagged either way: the snapshot below copies it
+               }      // stays flagged: the snapshot below copies it
+               else
+                  Vdp1RamDirty[i] = 0;
+            }
+         if (!v1r_saved)
+            v1r_saved = (u8 *)malloc(0x40000);
+         cand = v1r_valid && ram_same && !v1r_fb_touched && v1r_saved && vdp1frontframebuffer == v1r_target &&
+                !memcmp(&v1r_regs, Vdp1Regs, sizeof(Vdp1)) && v1r_manerase == Vdp1External.manualerase;
+         if (!cand)
+         {
+            if (!v1r_valid || !v1r_saved) vidsoft_vdp1_reuse_why[0]++;
+            else if (!ram_same) vidsoft_vdp1_reuse_why[1]++;
+            else if (v1r_fb_touched) vidsoft_vdp1_reuse_why[2]++;
+            else if (memcmp(&v1r_regs, Vdp1Regs, sizeof(Vdp1)))
+            {
+               const u8 * x = (const u8 *)&v1r_regs, * y = (const u8 *)Vdp1Regs;
+               unsigned k;
+               vidsoft_vdp1_reuse_why[3]++;
+               for (k = 0; k < sizeof(Vdp1); k++)
+                  if (x[k] != y[k]) { vidsoft_vdp1_reuse_why[5] = k; vidsoft_vdp1_reuse_why[6] = x[k]; vidsoft_vdp1_reuse_why[7] = y[k]; break; }
+            }
+            else vidsoft_vdp1_reuse_why[4]++;
+         }
+         if (cand && !V1ROutside(vdp1backframebuffer, Vdp1Regs, 1))
+         {
+            cand = 0;
+            vidsoft_vdp1_reuse_stats[3]++;
+         }
+         if (!cand)
+            memset(Vdp1ReadPage, 0, sizeof(Vdp1ReadPage));   // a real draw: it records what it reads
+         if (!cand && v1r_saved)
+            V1ROutside(vdp1backframebuffer, Vdp1Regs, 0);
+         v1r_regs = *Vdp1Regs;
+         v1r_manerase = Vdp1External.manualerase;
+         v1r_valid = v1r_saved != NULL;
+         v1r_fb_touched = 0;
+         v1r_target = vdp1backframebuffer;   // a copy leaves the same picture there as the draw would
+         if (cand)
+         {
+            vidsoft_vdp1_reuse_stats[1]++;
+            if (vidsoft_vdp1_reuse == 1)
+            {
+               // what the erase would have done besides erasing
+               if (((Vdp1Regs->FBCR & 2) == 0) || Vdp1External.manualerase)
+                  Vdp1External.manualerase = 0;
+               VidsoftSnapshotRam(vidsoft_vdp1_thread_context.ram, Vdp1Ram, Vdp1RamDirty, 1);
+               memcpy(&vidsoft_vdp1_thread_context.regs, Vdp1Regs, sizeof(Vdp1));
+               vidsoft_vdp1_thread_context.back_fb = vdp1backframebuffer;
+               vidsoft_vdp1_thread_context.split = 0;
+               v1r_copy_from = vdp1frontframebuffer;
+               YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 0);
+               YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 1);
+               YabThreadWake(YAB_THREAD_VIDSOFT_VDP1);
+               Vdp1FakeDrawCommands(Vdp1Ram, Vdp1Regs);
+               return;
+            }
+            v1r_verify_with = vdp1frontframebuffer;
+         }
+      }
+      else
+         v1r_valid = 0;
+
       //take a snapshot of the vdp1 state, to be used by the thread
       VidsoftSnapshotRam(vidsoft_vdp1_thread_context.ram, Vdp1Ram, Vdp1RamDirty, 1);
       memcpy(&vidsoft_vdp1_thread_context.regs, Vdp1Regs, sizeof(Vdp1));
@@ -2622,16 +2788,51 @@ void VIDSoftVdp1DrawStart()
 
       VIDSoftVdp1DrawStartBody(&vidsoft_vdp1_thread_context.regs, vidsoft_vdp1_thread_context.back_fb);
 
-      //start thread
+      //start the thread, or both: rows above the middle of the picture on the first, the rest on the second
+      vidsoft_vdp1_thread_context.split = vidsoft_vdp1_split != 0;
+      v1_row_lo[0] = 0;
+      v1_row_hi[0] = 0x7FFFFFFF;
+      v1_regs_b = NULL;
+      if (vidsoft_vdp1_thread_context.split)
+      {
+         int rows = vdp2height / (vdp1interlace > 0 ? vdp1interlace : 1);
+         int mid;
+         if (!(rows > 1 && rows <= vdp1height))
+            rows = vdp1height;
+         if (rows != v1_mid_rows || v1_mid < rows / 8 || v1_mid > rows - rows / 8)
+         {
+            v1_mid_rows = rows;
+            v1_mid = rows / 2;
+         }
+         mid = v1_mid;
+         v1_row_hi[0] = mid;
+         v1_row_lo[1] = mid;
+         v1_row_hi[1] = 0x7FFFFFFF;
+         memcpy(&vidsoft_vdp1_thread_context.regs_b, &vidsoft_vdp1_thread_context.regs, sizeof(Vdp1));
+         v1_regs_b = &vidsoft_vdp1_thread_context.regs_b;
+         if (vidsoft_vdp1_split == 2)
+         {
+            memcpy(&vidsoft_vdp1_thread_context.regs_start, &vidsoft_vdp1_thread_context.regs, sizeof(Vdp1));
+            memcpy(vidsoft_vdp1_thread_context.check_fb, vidsoft_vdp1_thread_context.back_fb, 0x40000);
+         }
+         YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished_b, 0);
+         YabFlagSet(&vidsoft_vdp1_thread_context.need_draw_b, 1);
+      }
       YabFlagSet(&vidsoft_vdp1_thread_context.draw_finished, 0);
       YabFlagSet(&vidsoft_vdp1_thread_context.need_draw, 1);
       YabThreadWake(YAB_THREAD_VIDSOFT_VDP1);
+      if (vidsoft_vdp1_thread_context.split)
+         YabThreadWake(YAB_THREAD_VIDSOFT_VDP1_B);
 
       Vdp1FakeDrawCommands(Vdp1Ram, Vdp1Regs);
    }
    else
    {
       VIDSoftVdp1DrawStartBody(Vdp1Regs, vdp1backframebuffer);
+      v1_row_lo[0] = 0;
+      v1_row_hi[0] = 0x7FFFFFFF;
+      v1_regs_b = NULL;
+      v1r_valid = 0;
       Vdp1DrawCommands(Vdp1Ram, Vdp1Regs, vdp1backframebuffer);
    }
 }
@@ -2646,7 +2847,7 @@ void VIDSoftVdp1DrawEnd(void)
 
 static INLINE u16  Vdp1ReadPattern16( u32 base, u32 offset , u8 * ram) {
 
-   u16 dot = T1ReadByte(ram, (base + (offset >> 1)) & 0x7FFFF);
+   u16 dot = V1ReadByte(ram, (base + (offset >> 1)) & 0x7FFFF);
   if ((offset & 0x1) == 0) dot >>= 4; // Even pixel
   else dot &= 0xF; // Odd pixel
   return dot;
@@ -2654,22 +2855,22 @@ static INLINE u16  Vdp1ReadPattern16( u32 base, u32 offset , u8 * ram) {
 
 static INLINE u16  Vdp1ReadPattern64(u32 base, u32 offset, u8 * ram) {
 
-   return T1ReadByte(ram, (base + offset) & 0x7FFFF) & 0x3F;
+   return V1ReadByte(ram, (base + offset) & 0x7FFFF) & 0x3F;
 }
 
 static INLINE u16  Vdp1ReadPattern128(u32 base, u32 offset, u8 * ram) {
 
-   return T1ReadByte(ram, (base + offset) & 0x7FFFF) & 0x7F;
+   return V1ReadByte(ram, (base + offset) & 0x7FFFF) & 0x7F;
 }
 
 static INLINE u16  Vdp1ReadPattern256(u32 base, u32 offset, u8 * ram) {
 
-   return T1ReadByte(ram, (base + offset) & 0x7FFFF) & 0xFF;
+   return V1ReadByte(ram, (base + offset) & 0x7FFFF) & 0xFF;
 }
 
 static INLINE u16  Vdp1ReadPattern64k(u32 base, u32 offset, u8 * ram) {
 
-  return T1ReadWord(ram, ( base + 2*offset) & 0x7FFFF);
+  return V1ReadWord(ram, ( base + 2*offset) & 0x7FFFF);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2693,16 +2894,34 @@ typedef struct _COLOR_PARAMS
 	double r,g,b;
 } COLOR_PARAMS;
 
-COLOR_PARAMS leftColumnColor;
+// Draw state that used to be global. One set per VDP1 thread: thread B is recognised by its register copy,
+// every draw function has `regs` in scope. Rows outside [row_lo, row_hi) belong to the other thread.
+struct Vdp1DrawState
+{
+   COLOR_PARAMS leftColumnColor;
+   int currentPixel;
+   int currentPixelIsVisible;
+   int characterWidth;
+   int characterHeight;
+   int xleft[1000];
+   int yleft[1000];
+   int xright[1000];
+   int yright[1000];
+};
+static struct Vdp1DrawState v1g[2];
+#define V1G(r) (&v1g[V1T(r)])
+#define leftColumnColor (V1G(regs)->leftColumnColor)
+#define currentPixel (V1G(regs)->currentPixel)
+#define currentPixelIsVisible (V1G(regs)->currentPixelIsVisible)
+#define characterWidth (V1G(regs)->characterWidth)
+#define characterHeight (V1G(regs)->characterHeight)
+#define xleft (V1G(regs)->xleft)
+#define yleft (V1G(regs)->yleft)
+#define xright (V1G(regs)->xright)
+#define yright (V1G(regs)->yright)
+#define V1ROWOUT(row) ((row) < v1_row_lo[V1T(regs)] || (row) >= v1_row_hi[V1T(regs)])
 
-
-
-int currentPixel;
-int currentPixelIsVisible;
-int characterWidth;
-int characterHeight;
-
-static int getpixel(int linenumber, int currentlineindex, vdp1cmd_struct *cmd, u8 * ram) {
+static int getpixel(int linenumber, int currentlineindex, vdp1cmd_struct *cmd, u8 * ram, Vdp1 * regs) {
 
 	u32 characterAddress;
 	u32 colorlut;
@@ -2763,7 +2982,7 @@ static int getpixel(int linenumber, int currentlineindex, vdp1cmd_struct *cmd, u
 			if(isTextured && endcodesEnabled && currentPixel == endcode)
 				return 1;
 			if (!(currentPixel == 0 && !SPD))
-				currentPixel = T1ReadWord(ram, (currentPixel * 2 + colorlut) & 0x7FFFF);
+				currentPixel = V1ReadWord(ram, (currentPixel * 2 + colorlut) & 0x7FFFF);
 			currentPixelIsVisible = 0xffff;
 			break;
 		case 0x2://8pp bank (64 color)
@@ -2899,6 +3118,9 @@ static void putpixel8(int x, int y, Vdp1 * regs, vdp1cmd_struct *cmd, u8 * back_
     int mesh = cmd->CMDPMOD & 0x0100;
     int SPD = ((cmd->CMDPMOD & 0x40) != 0);//show the actual color of transparent pixels if 1 (they won't be drawn transparent)
 
+    if (V1ROWOUT(y2))   // the other VDP1 thread draws this row
+        return;
+
     if (iPix >= (back_framebuffer + 0x40000))
         return;
 
@@ -2938,6 +3160,8 @@ static void putpixel(int x, int y, Vdp1* regs, vdp1cmd_struct * cmd, u8 * back_f
       return;
 
 	y /= vdp1interlace;
+   if (V1ROWOUT(y))   // the other VDP1 thread draws this row
+      return;
    iPix = &((u16 *)back_framebuffer)[(y * vdp1width) + x];
 
    if (iPix >= (u16*)(back_framebuffer + 0x40000))
@@ -3118,7 +3342,7 @@ static int DrawLineCallback(int x, int y, int i, void *data, Vdp1* regs, vdp1cmd
 	leftColumnColor.b += linedata->xbluestep;
 
 	currentStep = (int)i * linedata->texturestep;
-	if (getpixel(linedata->linenumber, currentStep, cmd, ram)) {
+	if (getpixel(linedata->linenumber, currentStep, cmd, ram, regs)) {
 		if (currentStep != linedata->previousStep) {
 			linedata->previousStep = currentStep;
 			linedata->endcodesdetected ++;
@@ -3178,10 +3402,11 @@ typedef union _COLOR { // xbgr x555
 	u16 value;
 } COLOR;
 
-COLOR gouraudA;
-COLOR gouraudB;
-COLOR gouraudC;
-COLOR gouraudD;
+static COLOR v1gouraud[2][4];
+#define gouraudA (v1gouraud[V1T(regs)][0])
+#define gouraudB (v1gouraud[V1T(regs)][1])
+#define gouraudC (v1gouraud[V1T(regs)][2])
+#define gouraudD (v1gouraud[V1T(regs)][3])
 
 static void gouraudTable(u8* ram, Vdp1* regs, vdp1cmd_struct * cmd)
 {
@@ -3191,16 +3416,12 @@ static void gouraudTable(u8* ram, Vdp1* regs, vdp1cmd_struct * cmd)
 
 	gouraudTableAddress = (((unsigned int)cmd->CMDGRDA) << 3);
 
-   gouraudA.value = T1ReadWord(ram, gouraudTableAddress);
-   gouraudB.value = T1ReadWord(ram, gouraudTableAddress + 2);
-   gouraudC.value = T1ReadWord(ram, gouraudTableAddress + 4);
-   gouraudD.value = T1ReadWord(ram, gouraudTableAddress + 6);
+   gouraudA.value = V1ReadWord(ram, gouraudTableAddress);
+   gouraudB.value = V1ReadWord(ram, gouraudTableAddress + 2);
+   gouraudC.value = V1ReadWord(ram, gouraudTableAddress + 4);
+   gouraudD.value = V1ReadWord(ram, gouraudTableAddress + 6);
 }
 
-int xleft[1000];
-int yleft[1000];
-int xright[1000];
-int yright[1000];
 
 static int
 storeLineCoords(int x, int y, int i, void *arrays, Vdp1* regs, vdp1cmd_struct * cmd, u8* ram, u8* back_framebuffer) {
@@ -3274,6 +3495,15 @@ static void drawQuad(s16 tl_x, s16 tl_y, s16 bl_x, s16 bl_y, s16 tr_x, s16 tr_y,
 
    if (is_pre_clipped(tl_x, tl_y, bl_x, bl_y, tr_x, tr_y, br_x, br_y, regs))
       return;
+   // All pixels of the quad lie between the rows of its corners. If those all belong to the other VDP1 thread,
+   // nothing is drawn here, and the quad leaves no state behind (texture size, edge tables and gouraud table
+   // are set again by the next quad that uses them).
+   {
+      int lo = v1_row_lo[V1T(regs)], hi = v1_row_hi[V1T(regs)];
+      int r0 = tl_y / vdp1interlace, r1 = bl_y / vdp1interlace, r2 = tr_y / vdp1interlace, r3 = br_y / vdp1interlace;
+      if ((r0 < lo && r1 < lo && r2 < lo && r3 < lo) || (r0 >= hi && r1 >= hi && r2 >= hi && r3 >= hi))
+         return;
+   }
 
 	characterWidth = ((cmd->CMDSIZE >> 8) & 0x3F) * 8;
    characterHeight = cmd->CMDSIZE & 0xFF;
@@ -3329,6 +3559,14 @@ static void drawQuad(s16 tl_x, s16 tl_y, s16 bl_x, s16 bl_y, s16 tr_x, s16 tr_y,
 
 		COLOR_PARAMS leftToRightStep = {0,0,0};
 
+		// Every pixel of the line lies between the rows of its two ends. If both are rows of the other VDP1 thread,
+		// nothing is drawn here; the line leaves no state behind (the colour is set again per line, the pixel
+		// variables per pixel, end codes are counted per line).
+		{
+			int ra = yleft[(int)(i*leftLineStep)] / vdp1interlace, rb = yright[(int)(i*rightLineStep)] / vdp1interlace;
+			if ((ra < v1_row_lo[V1T(regs)] && rb < v1_row_lo[V1T(regs)]) || (ra >= v1_row_hi[V1T(regs)] && rb >= v1_row_hi[V1T(regs)]))
+				continue;
+		}
 		//get the length of the line we are about to draw
 		xlinelength = iterateOverLine(
 			xleft[(int)(i*leftLineStep)],
@@ -3548,14 +3786,14 @@ void VIDSoftVdp1PolylineDraw(u8* ram, Vdp1*regs, u8 * back_framebuffer)
 
    Vdp1ReadCommand(&cmd, regs->addr, ram);
 
-	X[0] = (int)regs->localX + (int)((s16)T1ReadWord(ram, regs->addr + 0x0C));
-	Y[0] = (int)regs->localY + (int)((s16)T1ReadWord(ram, regs->addr + 0x0E));
-	X[1] = (int)regs->localX + (int)((s16)T1ReadWord(ram, regs->addr + 0x10));
-	Y[1] = (int)regs->localY + (int)((s16)T1ReadWord(ram, regs->addr + 0x12));
-	X[2] = (int)regs->localX + (int)((s16)T1ReadWord(ram, regs->addr + 0x14));
-	Y[2] = (int)regs->localY + (int)((s16)T1ReadWord(ram, regs->addr + 0x16));
-	X[3] = (int)regs->localX + (int)((s16)T1ReadWord(ram, regs->addr + 0x18));
-	Y[3] = (int)regs->localY + (int)((s16)T1ReadWord(ram, regs->addr + 0x1A));
+	X[0] = (int)regs->localX + (int)((s16)V1ReadWord(ram, regs->addr + 0x0C));
+	Y[0] = (int)regs->localY + (int)((s16)V1ReadWord(ram, regs->addr + 0x0E));
+	X[1] = (int)regs->localX + (int)((s16)V1ReadWord(ram, regs->addr + 0x10));
+	Y[1] = (int)regs->localY + (int)((s16)V1ReadWord(ram, regs->addr + 0x12));
+	X[2] = (int)regs->localX + (int)((s16)V1ReadWord(ram, regs->addr + 0x14));
+	Y[2] = (int)regs->localY + (int)((s16)V1ReadWord(ram, regs->addr + 0x16));
+	X[3] = (int)regs->localX + (int)((s16)V1ReadWord(ram, regs->addr + 0x18));
+	Y[3] = (int)regs->localY + (int)((s16)V1ReadWord(ram, regs->addr + 0x1A));
 
    length = iterateOverLine(X[0], Y[0], X[1], Y[1], 1, NULL, NULL, regs, &cmd, ram, back_framebuffer);
    gouraudLineSetup(&redstep, &greenstep, &bluestep, length, gouraudA, gouraudB, ram, regs, &cmd, back_framebuffer);
@@ -3583,10 +3821,10 @@ void VIDSoftVdp1LineDraw(u8* ram, Vdp1*regs, u8* back_framebuffer)
 
    Vdp1ReadCommand(&cmd, regs->addr, ram);
 
-	x1 = (int)regs->localX + (int)((s16)T1ReadWord(ram, regs->addr + 0x0C));
-	y1 = (int)regs->localY + (int)((s16)T1ReadWord(ram, regs->addr + 0x0E));
-	x2 = (int)regs->localX + (int)((s16)T1ReadWord(ram, regs->addr + 0x10));
-	y2 = (int)regs->localY + (int)((s16)T1ReadWord(ram, regs->addr + 0x12));
+	x1 = (int)regs->localX + (int)((s16)V1ReadWord(ram, regs->addr + 0x0C));
+	y1 = (int)regs->localY + (int)((s16)V1ReadWord(ram, regs->addr + 0x0E));
+	x2 = (int)regs->localX + (int)((s16)V1ReadWord(ram, regs->addr + 0x10));
+	y2 = (int)regs->localY + (int)((s16)V1ReadWord(ram, regs->addr + 0x12));
 
    length = iterateOverLine(x1, y1, x2, y2, 1, NULL, NULL, regs, &cmd, ram, back_framebuffer);
    gouraudLineSetup(&redstep, &bluestep, &greenstep, length, gouraudA, gouraudB, ram, regs, &cmd, back_framebuffer);
@@ -3597,10 +3835,10 @@ void VIDSoftVdp1LineDraw(u8* ram, Vdp1*regs, u8* back_framebuffer)
 
 void VIDSoftVdp1UserClipping(u8* ram, Vdp1*regs)
 {
-   regs->userclipX1 = T1ReadWord(ram, regs->addr + 0xC);
-   regs->userclipY1 = T1ReadWord(ram, regs->addr + 0xE);
-   regs->userclipX2 = T1ReadWord(ram, regs->addr + 0x14);
-   regs->userclipY2 = T1ReadWord(ram, regs->addr + 0x16);
+   regs->userclipX1 = V1ReadWord(ram, regs->addr + 0xC);
+   regs->userclipY1 = V1ReadWord(ram, regs->addr + 0xE);
+   regs->userclipX2 = V1ReadWord(ram, regs->addr + 0x14);
+   regs->userclipY2 = V1ReadWord(ram, regs->addr + 0x16);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -3609,16 +3847,16 @@ void VIDSoftVdp1SystemClipping(u8* ram, Vdp1*regs)
 {
    regs->systemclipX1 = 0;
    regs->systemclipY1 = 0;
-   regs->systemclipX2 = T1ReadWord(ram, regs->addr + 0x14);
-   regs->systemclipY2 = T1ReadWord(ram, regs->addr + 0x16);
+   regs->systemclipX2 = V1ReadWord(ram, regs->addr + 0x14);
+   regs->systemclipY2 = V1ReadWord(ram, regs->addr + 0x16);
 }
 
 //////////////////////////////////////////////////////////////////////////////
 
 void VIDSoftVdp1LocalCoordinate(u8* ram, Vdp1*regs)
 {
-   regs->localX = T1ReadWord(ram, regs->addr + 0xC);
-   regs->localY = T1ReadWord(ram, regs->addr + 0xE);
+   regs->localX = V1ReadWord(ram, regs->addr + 0xC);
+   regs->localY = V1ReadWord(ram, regs->addr + 0xE);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -3663,6 +3901,7 @@ void VIDSoftVdp1ReadFrameBuffer(u32 type, u32 addr, void * out)
 
 void VIDSoftVdp1WriteFrameBuffer(u32 type, u32 addr, u32 val)
 {
+   v1r_fb_touched = 1;
    VidsoftWaitForVdp1Thread();
 
    switch (type)
