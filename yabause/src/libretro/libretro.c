@@ -1087,6 +1087,9 @@ bool retro_load_game(const struct retro_game_info *info)
    }
    else
    {
+      /* a second game loaded in the same process: start the disc list again, or disc 0 stays the first game */
+      disk_total = 0;
+      disk_index = 0;
       snprintf(disk_paths[disk_total], sizeof(disk_paths[disk_total]), "%s", info->path);
       fill_pathname(disk_labels[disk_total], path_basename(disk_paths[disk_total]), "", sizeof(disk_labels[disk_total]));
       disk_total++;
