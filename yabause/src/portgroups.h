@@ -11,9 +11,6 @@
       SH2_PPC         the block-timed SH-2 core with the PowerPC recompiler (sh2_ppc/), selected at run time
                       like any SH-2 core
 
-    YAB_TEST_SWITCHES (test builds: the x86 bench) makes every switch a variable again, starting at the group's
-    value, so a test can run the original path, the fast path, or a verify mode that runs both and compares.
-
     This file is part of Yabause (GPL-2.0-or-later, see COPYING).
 */
 #ifndef PORTGROUPS_H
@@ -27,9 +24,6 @@
 #endif
 #ifndef SCU_IDLE_SKIP
 #define SCU_IDLE_SKIP 0
-#endif
-#ifndef YAB_TEST_SWITCHES
-#define YAB_TEST_SWITCHES 0
 #endif
 
 /* name, value with its group on (off: 0), what the values mean */
@@ -48,20 +42,10 @@
    X(vidsoft_vdp1_reuse,  VIDSOFT_ASYNC ? 1 : 0) /* 1 a VDP1 draw that repeats the last one is copied, 2 draw and compare */ \
    X(scu_idle_skip,       SCU_IDLE_SKIP ? 1 : 0)
 
-#if YAB_TEST_SWITCHES
-#define PORT_SWITCH_DECL(name, value) extern int name;
-PORT_SWITCHES(PORT_SWITCH_DECL)
-#undef PORT_SWITCH_DECL
-/* in the one source file that owns the switch */
-#define PORT_SWITCH_DEF(name) int name = name##_GROUP_VALUE
-#define PORT_SWITCH_VALUE(name, value) enum { name##_GROUP_VALUE = (value) };
-PORT_SWITCHES(PORT_SWITCH_VALUE)
-#undef PORT_SWITCH_VALUE
-#else
 #define PORT_SWITCH_CONST(name, value) enum { name = (value) };
 PORT_SWITCHES(PORT_SWITCH_CONST)
 #undef PORT_SWITCH_CONST
+/* in the source file that owns the switch: marks the place, the switch is a constant */
 #define PORT_SWITCH_DEF(name) struct port_switch_##name##_is_constant
-#endif
 
 #endif

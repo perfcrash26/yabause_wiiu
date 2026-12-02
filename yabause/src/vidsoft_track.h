@@ -20,7 +20,7 @@ extern u8 Vdp2ColorRamDirty;
 void Vdp1RamDirtyAll(void);
 void Vdp2RamDirtyAll(void);
 
-#if VIDSOFT_ASYNC || YAB_TEST_SWITCHES
+#if VIDSOFT_ASYNC
 // a store of size bytes at addr (already masked to the 512 KB of the RAM)
 static INLINE void Vdp1TrackWrite(u32 addr, u32 size)
 {

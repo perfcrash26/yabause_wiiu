@@ -11,7 +11,6 @@
 
 #define HOME_DIR "fs:/vol/external01/wiiu/yabause"
 #define HOME_DIR_SHOWN "sd:/wiiu/yabause"
-#define TEST_GAMES "fs:/vol/external01/wiiu/sat_bench/games"	/* the bench's games folder is listed too */
 #ifndef PLAYER_VERSION
 #define PLAYER_VERSION "Yabause 0.9.15-Exp1"
 #endif

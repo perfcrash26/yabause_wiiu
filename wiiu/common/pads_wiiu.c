@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later (part of Yabause for the Wii U, see yabause/COPYING) */
-/* Wii U frontends (player and bench): controllers and the two Saturn pads.
+/* Wii U player: controllers and the two Saturn pads.
  * (structure and the test script idea from our pcsx_rearmed Wii U port, frontend/wiiu_player/player.c)
  *
  * Controllers: the GamePad (VPAD) and, on Wii Remote channels 1-4 (KPAD), a Wii U Pro Controller or a Classic

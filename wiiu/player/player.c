@@ -11,8 +11,8 @@
  *   - emulation and generated code on the main thread (core 1)
  *   - speed switches at their defaults: SH-2 recompiler, four render threads, frame reuse
  *
- * Files (sd:/wiiu/yabause): games/ (.cue with its track files, .chd, .iso; one level of subfolders; the bench's
- * sd:/wiiu/sat_bench/games is listed too), system/ (BIOS: saturn_bios.bin, sega_101.bin or mpr-17933.bin),
+ * Files (sd:/wiiu/yabause): games/ (.cue with its track files, .chd, .iso; one level of subfolders),
+ * system/ (BIOS: saturn_bios.bin, sega_101.bin or mpr-17933.bin),
  * saves/ (backup RAM, <game>.srm: written while a game runs when it changed, at most every 10 s, when the pause
  * menu opens and when the game closes), states/ (<game>.state1-4),
  * settings.txt (all games), gamecfg/<game>.txt, last.txt, shots/ (tests), config.txt.
@@ -27,19 +27,19 @@
  *                           is looked up in sd:/wiiu/yabause
  *   shot=<frame>[,<frame>...] shotevery=<n>   the game picture as shots/<game>_f<frame>.ppm
  *   hashevery=<n>           a FRAME line every n frames: picture hash, and the chained picture and sound hashes
- *                           as the bench logs them (same state, no input, fixedtime=1: the same numbers)
+ *                           (same state, no input, fixedtime=1: the same numbers on every run and host)
  *   test_loadstate=<name>   load states/<name> right after the game starts
  *   audiodump=<name>        the samples handed to AX as shots/<name> (s16le stereo) and the number of samples
  *                           of each frame as shots/<name>.frames, with AUDIO lines
  *   padlog=1                PAD lines (controller buttons -> Saturn pads) and SATPORT lines (the core's port data)
- *   test_port2=0            nothing in Saturn port 2, as in the bench (for comparing hashes with bench runs)
  *   test_bupdirty=<n>       marks the backup RAM as written at frames n and 2n (exercises the save during play)
  *   audiolaw=0              the first play rate rule (../common/audio_law.h), audio_queue=<samples> the queue depth
  *   test_work=<a>,<b>       every frame is made to take at least a ms (even frames) / b ms (odd frames) of work
  *   hashevery=600 on the console gives FRAME lines to compare with a Cemu run. (The core's speed switches are
- *   fixed at build time, yabause/src/portgroups.h; their old keys are accepted and logged as fixed.)
+ *   fixed at build time, yabause/src/portgroups.h.)
  *   fixedtime=1             the Saturn clock starts at a fixed time (repeatable runs)
- *   netwait=<ms>            how long to wait for the network at start (UDP log), default 4000
+ *   netwait=<ms>            log over UDP as well, and wait up to this long for the network at start; default 0:
+ *                           no UDP log, the network is not touched
  *   yabause_<option>=<v>    a core option;  sh2_block=<n>  the SH-2 core switch (4 = recompiler)
  */
 #include <stdarg.h>
@@ -90,10 +90,9 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
 static char opt_key[MAX_OPTS][48], opt_val[MAX_OPTS][48];
 static int n_opts;
 static char cfg_autostart[100], cfg_test_input[300], cfg_loadstate[100], cfg_audiodump[64];
-static int cfg_exit_frames, cfg_shot_every, cfg_hash_every, cfg_fixedtime, cfg_netwait = 4000, cfg_sh2_block = 4;
-static int cfg_shots[32], n_cfg_shots, cfg_port2 = 1, cfg_bupdirty;
+static int cfg_exit_frames, cfg_shot_every, cfg_hash_every, cfg_fixedtime, cfg_netwait = 0, cfg_sh2_block = 4;
+static int cfg_shots[32], n_cfg_shots, cfg_bupdirty;
 static int cfg_work[2];	/* test_work: least work per frame in ms, even / odd frames */
-static int switch_key(const char *k, const char *v);
 static char cfg_note[8][120];	/* config lines that could not be used: logged once the log is up */
 static int n_cfg_note;
 
@@ -154,14 +153,12 @@ static void read_config(void)
 		else if (!strcmp(k, "audiodump")) snprintf(cfg_audiodump, sizeof(cfg_audiodump), "%s", v);
 		else if (!strcmp(k, "padlog")) input_log = atoi(v);
 		else if (!strcmp(k, "fixedtime")) cfg_fixedtime = atoi(v);
-		else if (!strcmp(k, "test_port2")) cfg_port2 = atoi(v);
 		else if (!strcmp(k, "test_bupdirty")) cfg_bupdirty = atoi(v);
 		else if (!strcmp(k, "test_work")) sscanf(v, "%d,%d", &cfg_work[0], &cfg_work[1]);
 		else if (!strcmp(k, "audiolaw")) {
 			audio_ax_law = atoi(v);
 			audio_ax_high = audio_law_high(audio_ax_law);
 		} else if (!strcmp(k, "audio_queue")) audio_ax_high = (unsigned)atoi(v) >= 1536 && atoi(v) <= 6144 ? (unsigned)atoi(v) : audio_ax_high;
-		else if (switch_key(k, v)) ;
 		else if (!strcmp(k, "netwait")) cfg_netwait = atoi(v);
 		else if (!strcmp(k, "sh2_block")) cfg_sh2_block = atoi(v);
 		else if (!strcmp(k, "fsraw")) wiiu_fsraw_on = atoi(v);
@@ -182,7 +179,7 @@ time_t time(time_t *t)
 	return v;
 }
 
-/* as the bench: the same rand() on every host, so runs repeat */
+/* the same rand() on every host, so runs repeat */
 static uint32_t rand_state = 1;
 void srand(unsigned seed) { rand_state = seed; }
 int rand(void)
@@ -194,23 +191,8 @@ int rand(void)
 /* the SH-2 core and its recompiler settings (yabause/src) */
 extern int sh2_block, sh2ppc_native_max, sh2ppc_opt, sh2ppc_count, sh2ppc_pin;
 
-/* The core's speed switches are fixed when the core is built (yabause/src/portgroups.h); config keys that used to
- * set them only say so. The SH-2 core is chosen here: 4 = the PowerPC recompiler. */
-static const char *const switch_keys[] = { "reuse", "vdp1_reuse", "vdp1_split", "vdp1_fast", "t1_clear", "t2_copy", "t3_async",
-					   "t4_layers", "titan_fast", "scroll_fast", "sprite_fast", "back_cache", "scu_idle" };
-static int switch_key(const char *k, const char *v)
-{
-	unsigned i;
-	(void)v;
-	for (i = 0; i < sizeof(switch_keys) / sizeof(switch_keys[0]); i++)
-		if (!strcmp(k, switch_keys[i])) {
-			if (n_cfg_note < 8)
-				snprintf(cfg_note[n_cfg_note++], sizeof(cfg_note[0]), "config: %s is fixed in this build", k);
-			return 1;
-		}
-	return 0;
-}
-
+/* The core's speed switches are fixed when the core is built (yabause/src/portgroups.h). The SH-2 core is chosen
+ * here: 4 = the PowerPC recompiler. */
 static void core_defaults(void)
 {
 	sh2_block = cfg_sh2_block;	/* 4: the PowerPC recompiler */
@@ -452,7 +434,6 @@ void games_scan(void)
 	int i, j;
 	n_games = 0;
 	scan(HOME_DIR "/games", 0);
-	scan(TEST_GAMES, 0);
 	for (i = 1; i < n_games; i++)	/* by name */
 		for (j = i; j > 0 && strcasecmp(names[j - 1], names[j]) > 0; j--) {
 			char t[300];
@@ -463,7 +444,7 @@ void games_scan(void)
 			memcpy(names[j], names[j - 1], sizeof(names[0]));
 			memcpy(names[j - 1], t, sizeof(names[0]));
 		}
-	blog("games: %d found in " HOME_DIR_SHOWN "/games and sd:/wiiu/sat_bench/games", n_games);
+	blog("games: %d found in " HOME_DIR_SHOWN "/games", n_games);
 	for (i = 0; i < n_games; i++)
 		blog("games: %d %s", i + 1, games[i]);
 }
@@ -868,7 +849,7 @@ static int play(int g)
 	     (unsigned)Cs2GetRegionID(), fps > 55.0 ? "NTSC" : "PAL", fps, cart, bup_state, cfg_fixedtime ? "fixed (test)" : "the console's");
 	/* both Saturn ports: a standard digital pad */
 	retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
-	retro_set_controller_port_device(1, cfg_port2 ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_NONE);
+	retro_set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
 	frame_no = 0;
 	input_swallow_held();	/* the A that chose the game */
 	prev_all = input_all;
@@ -1082,7 +1063,8 @@ int main(int argc, char **argv)
 	WHBProcInit();
 	log_wiiu_open();
 	read_config();
-	log_wiiu_net(cfg_netwait);
+	if (cfg_netwait > 0)
+		log_wiiu_net(cfg_netwait);
 	blog("yabause player start: %s build=%s main=%08x", PLAYER_VERSION, PLAYER_BUILD, (unsigned)(uintptr_t)main);
 	for (i = 0; i < n_cfg_note; i++)
 		blog("%s", cfg_note[i]);
