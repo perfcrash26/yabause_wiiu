@@ -1827,7 +1827,7 @@ void dsp_dma01(scudspregs_struct *sc, u32 inst)
             sc->MD[sel][sc->CT[sel]] = MappedMemoryReadLongNocache(MSH2, (sc->RA0 << 2));
 			sc->CT[sel]++;
 			sc->CT[sel] &= 0x3F;
-			sc->RA0 += (add>>1);
+			sc->RA0 += (((inst >> 15) & 0x2) ? 1 : 0); // reads into DSP RAM step one long or none (Kronos, YabaSanshiro, our timed path)
 		}
 	}
 
@@ -1972,7 +1972,7 @@ void dsp_dma03(scudspregs_struct *sc, u32 inst)
 			sc->MD[sel][sc->CT[sel]] = MappedMemoryReadLongNocache(MSH2, (sc->RA0 << 2));
 			sc->CT[sel]++;
 			sc->CT[sel] &= 0x3F;
-			sc->RA0 += (add>>1);
+			sc->RA0 += (((inst >> 15) & 0x2) ? 1 : 0); // reads into DSP RAM step one long or none (Kronos, YabaSanshiro, our timed path)
 		}
 	}
 
