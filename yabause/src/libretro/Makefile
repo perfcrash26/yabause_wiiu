@@ -348,6 +348,23 @@ else ifneq (,$(findstring vita,$(platform)))
 	HAVE_SSE = 0
 
 # Nintendo Game Cube
+# Nintendo Wii U (wut). Before the Wii entry: its findstring also matches "wiiu".
+# No GEKKO define: core.h takes that as libogc.
+else ifeq ($(platform), wiiu)
+	TARGET := $(TARGET_NAME)_libretro_$(platform).a
+	CC = $(DEVKITPPC)/bin/powerpc-eabi-gcc$(EXE_EXT)
+	CXX = $(DEVKITPPC)/bin/powerpc-eabi-g++$(EXE_EXT)
+	AR = $(DEVKITPPC)/bin/powerpc-eabi-ar$(EXE_EXT)
+	ENDIANNESS_DEFINES = -DWORDS_BIGENDIAN -DMSB_FIRST -D__ppc__ -DWIIU -D__wiiu__ -D__wut__ -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -isystem $(DEVKITPRO)/wut/include
+	STATIC_LINKING = 1
+	HAVE_SSE = 0
+	# STRICT_FP=1: IEEE arithmetic without fused multiply-add. With FASTMATH=0 on the x86 build as well, the
+	# two builds give the same picture bit for bit (gouraud shading uses doubles); validation builds only.
+	ifeq ($(STRICT_FP),1)
+		FASTMATH = 0
+		ENDIANNESS_DEFINES += -ffp-contract=off
+	endif
+
 else ifneq (,$(findstring ngc,$(platform)))
 	TARGET := $(TARGET_NAME)_libretro_$(platform).a
 	CC = $(DEVKITPPC)/bin/powerpc-eabi-gcc$(EXE_EXT)
